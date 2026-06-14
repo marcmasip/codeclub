@@ -54,14 +54,34 @@ ins_safe() {
     (( res == 0 )) && ins_safe_end "$item" || say "Sandbox failed ($res)" "💥"
 }
 
+
+
 ins_safe_end() {
     local upper="$bdir/layers/$1/upper"
+    say "Cleaning layer..." "🧹"
+
+    sudo rm -f "$upper/etc/ld.so.cache"
+    sudo rm -rf "$upper/var/"* "$upper/tmp/"* "$upper/run/"*
     
-    find "$upper" -type f \( -name "*.so*" -o -executable \) -exec strip --strip-unneeded {} + 2>/dev/null
+    sudo rm -rf "$upper/usr/share/info" "$upper/usr/share/man" "$upper/usr/share/doc"
+
+    sudo find "$upper" -name "*.la" -delete 2>/dev/null
+    sudo find "$upper" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null
+
+    if [ -d "$upper/etc" ] && [ "$(ls -A "$upper/etc" 2>/dev/null)" ]; then
+        sudo mkdir -p "$upper/usr/share/etc"
+        sudo cp -a "$upper/etc/." "$upper/usr/share/etc/"
+        sudo rm -rf "$upper/etc"
+    fi
+
+    sudo find "$upper" -type f \( -executable -o -name "*.so*" -o -name "*.a" \) \
+        -exec strip --strip-unneeded {} + 2>/dev/null
+
+    sudo find "$upper" -type d -empty -delete 2>/dev/null
     
     local c_bin=$(find "$upper" -type f -executable ! -name "*.so*" 2>/dev/null | wc -l)
     local c_lib=$(find "$upper" -type f \( -name "*.so*" -o -path "*/lib/*" -o -path "*/lib64/*" \) 2>/dev/null | wc -l)
-    local c_cfg=$(find "$upper" -type f -path "*/etc/*" 2>/dev/null | wc -l)
+    local c_cfg=$(find "$upper" -type f -path "*/usr/share/etc/*" 2>/dev/null | wc -l) # <- Actualizado
     local c_tot=$(find "$upper" -type f 2>/dev/null | wc -l)
     local c_ext=$(( c_tot - c_bin - c_lib - c_cfg ))
     (( c_ext < 0 )) && c_ext=0 

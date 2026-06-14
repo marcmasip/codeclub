@@ -141,7 +141,7 @@ at_gnu() {
         d="${4:-}"
     fi
     
-    at "https://mirror.cyberbits.eu/gnu/$n/$n-$v.$e"
+    at "https://sourceware.org/pub/$n/releases/$n-$v.$e"
     return $?
 }
 
@@ -295,26 +295,42 @@ oa() { o && bd && cf "$@" && mo && mi; }
 # configure
 cf_all="--prefix=/usr --build=$otar"
 cf_mes_all="--prefix=/usr"
-cf_last=""
-cf() {
+cf_reconf="0"
+cf_auto="0"
+cf()  {
 
-	local res
-	
-	if [[ -f "$sdir/$project/configure.ac" ]]; then
-		bd && autoreconf
-		res=$?
-		if [[ "$res" != "0" ]]; then
-			return 1
-		fi
+
+	if [[ -f "$sdir/$project/meson.build" ]]; then
+		say "Configure meson"
+		cf_mode="meson"
+		wbd && bd && meson setup $cf_mes_all $@ $sdir/$project
+		return $?
 	fi
 	
-	if [[ -f "$sdir/$project/autogen.sh" ]]; then
-		bd && ./autogen.sh
-		res=$?
-		if [[ "$res" != "0" ]]; then
-			return 1
+	if [[ "$cf_auto" == "1" ]]; then
+		if [[ -f "$sdir/$project/autogen.sh" ]]; then
+			bd && ./autogen.sh
+			res=$?
+			if [[ "$res" != "0" ]]; then
+				return 1
+			fi
 		fi
+		
+		if [[ -f "$sdir/$project/configure.ac"  ]]; then
+			if [[ -d "$bdir/$project" ]]; then
+				cd $sdir/$project && autoreconf && bd
+			else
+				bd && autoreconf
+			fi
+			res=$?
+			if [[ "$res" != "0" ]]; then
+				return 1
+			fi
+		fi
+		
 	fi
+	
+	
 
 	if [[ -f "$sdir/$project/configure" ]]; then
 		 cf_last="$*"
@@ -325,12 +341,7 @@ cf() {
 		  return $?
 	fi
 
-	if [[ -f "$sdir/$project/meson.build" ]]; then
-		say "Configure found"
-		cf_mode="meson"
-		wbd && bd && meson setup $cf_mes_all $@ $sdir/$project
-		return $?
-	fi
+	
 	
 	return 1
 }
@@ -374,7 +385,7 @@ mi() {
 }
 
 mess32() {
-    o && wbd && bd && \
+    wbd && bd && \
    export LIBDIR32="/usr/lib32"
 	PKG_CONFIG_LIBDIR="$LIBDIR32/pkgconfig" \
 	PKG_CONFIG_PATH="$LIBDIR32/pkgconfig" \
@@ -383,7 +394,7 @@ mess32() {
 	CFLAGS="-m32" \
 	CXXFLAGS="-m32" \
 	LDFLAGS="-L$LIBDIR32 -Wl,-rpath-link,$LIBDIR32" &&\
-    cf_mes  "--libdir=lib32 $@" 
+    cf --libdir=lib32 $@ 
 }
 
 
@@ -399,12 +410,12 @@ mes32() {
 
 pipb() {
   o && pip3 wheel -w dist --no-build-isolation --no-deps --no-cache-dir . && \
-  pip3 install --no-index --find-links=dist --no-cache-dir --no-user "$@" && di
+  pip3 install --no-index --find-links=dist --no-cache-dir --no-user "$@" 
 }
 
 cmn() {
   o && wbd && bd && cmake -D CMAKE_INSTALL_PREFIX=/usr \
-      -D CMAKE_BUILD_TYPE=Release "$@" -G Ninja "$sdir/$project" && nin && di
+      -D CMAKE_BUILD_TYPE=Release "$@" -G Ninja "$sdir/$project" && ninja install 
       return $?
 }
 cmn2() {
@@ -429,8 +440,11 @@ a32(){
 }
 
 cf32(){
-	CC="gcc -m32" CXX="g++ -m32" cf --libdir=/usr/lib32  $@  
-	return $?
+	PKG_CONFIG_PATH="" \
+    PKG_CONFIG_LIBDIR="/usr/lib32/pkgconfig:/usr/share/pkgconfig" \
+    CC="gcc -m32" \
+    CXX="g++ -m32" \
+    cf --libdir=/usr/lib32 "$@"
 }
 
 mo32(){
@@ -439,8 +453,13 @@ mo32(){
 }
 
 r32(){
+	if [[ $cf_mode == "meson" ]]; then
+	
+		cf32 $@ && mi32
+		return $?
+	fi
+	
 	cf32 $@ && mo && mi32
-	return $?
 }
 
 ro32(){
@@ -448,6 +467,14 @@ ro32(){
 }
 
 mi32(){
+	
+	if [[ $cf_mode == "meson" ]]; then
+	
+	    DESTDIR="$PWD/DESTDIR" ninja install && \
+		cp -rv DESTDIR/usr/lib32/* /usr/lib32/
+		return $?
+	fi
+	
 	mia="$@ DESTDIR=$PWD/DESTDIR" mi &&\
 	cp -rv DESTDIR/usr/lib32/* /usr/lib32
 }

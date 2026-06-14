@@ -33,6 +33,41 @@ ins_chrony(){
 	return oa
 }
 
+ins_wpa_supplicant(){
+	
+	at https://w1.fi/releases/wpa_supplicant-2.11.tar.gz && o &&
+	cat > wpa_supplicant/.config << "EOF"
+CONFIG_BACKEND=file
+CONFIG_CTRL_IFACE=y
+CONFIG_DEBUG_FILE=y
+CONFIG_DEBUG_SYSLOG=y
+CONFIG_DEBUG_SYSLOG_FACILITY=LOG_DAEMON
+CONFIG_DRIVER_NL80211=y
+CONFIG_DRIVER_WEXT=y
+CONFIG_DRIVER_WIRED=y
+CONFIG_EAP_GTC=y
+CONFIG_EAP_LEAP=y
+CONFIG_EAP_MD5=y
+CONFIG_EAP_MSCHAPV2=y
+CONFIG_EAP_OTP=y
+CONFIG_EAP_PEAP=y
+CONFIG_EAP_TLS=y
+CONFIG_EAP_TTLS=y
+CONFIG_IEEE8021X_EAPOL=y
+CONFIG_IPV6=y
+CONFIG_LIBNL32=y
+CONFIG_PEERKEY=y
+CONFIG_PKCS12=y
+CONFIG_READLINE=y
+CONFIG_SMARTCARD=y
+CONFIG_WPS=y
+CFLAGS += -I/usr/include/libnl3
+EOF
+	cd wpa_supplicant &&
+	make BINDIR=/usr/sbin LIBDIR=/usr/lib &&
+	install -v -m755 wpa_{cli,passphrase,supplicant} /usr/sbin/ 
+}
+
 ins_openssl(){
     # La librería criptográfica por excelencia. Su compilación no es estándar.
     # Se configura para 64 bits y luego para 32 bits (linux-x86).
@@ -56,6 +91,10 @@ ins_openssh(){
 	return $?
 }
 
+ins_iproute2(){
+	at https://mirrors.edge.kernel.org/pub/linux/utils/net/iproute2/iproute2-7.0.0.tar.xz && oa
+}
+
 
 ins_wget(){
 	at gnu 1.24.5 &&\
@@ -68,7 +107,11 @@ ins_curl(){
 	
 	return $?	
 }
-
+ins_iw(){
+	 at https://www.kernel.org/pub/software/network/iw/iw-6.17.tar.xz && o &&
+	 sed -i "/INSTALL.*gz/s/.gz//" Makefile &&
+	 mo && mi
+}
 
 
 ins_nftables(){

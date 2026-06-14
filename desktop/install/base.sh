@@ -2,8 +2,8 @@
 
 ins_binutils() {
     at_desc "Translating code into something the machine won't immediately reject"
-    at_gnu 2.44 &&
-    wbd && oc \
+    at https://sourceware.org/pub/binutils/releases/binutils-2.46.0.tar.gz &&
+    wbd && export cf_reconf=0 && oa \
         --sysconfdir=/etc \
         --enable-gold \
         --enable-ld=default \
@@ -22,11 +22,31 @@ ins_binutils() {
 ins_coreutils() {
     at_desc "The commands you thought were built into the terminal but aren't"
     at_gnu 9.5 &&
-    oa --enable-install-program=hostname &&
+    FORCE_UNSAFE_CONFIGURE=1 oa --enable-install-program=hostname &&
     mo NON_ROOT_USERNAME=nobody -k check &&
     mi
 }
-
+ins_util_linux(){
+	project="util-linux"
+	at https://www.kernel.org/pub/linux/utils/util-linux/v2.42/util-linux-2.42.1.tar.gz &&
+	oa --bindir=/usr/bin     \
+            --libdir=/usr/lib     \
+            --runstatedir=/run    \
+            --sbindir=/usr/sbin   \
+            --disable-chfn-chsh   \
+            --disable-login       \
+            --disable-nologin     \
+            --disable-su          \
+            --disable-setpriv     \
+            --disable-runuser     \
+            --disable-pylibmount  \
+            --disable-liblastlog2 \
+            --disable-static      \
+            --without-python      \
+            --without-systemd     \
+            --without-systemdsystemunitdir        \
+            ADJTIME_PATH=/var/lib/hwclock/adjtime 
+}
 ins_kbd() {
     at_desc "Because smashing keys should actually produce characters"
     at https://mirrors.edge.kernel.org/pub/linux/utils/kbd/kbd-2.8.0.tar.gz &&
@@ -50,11 +70,11 @@ ins_file() {
 
 ins_readline() {
     at_desc "Allowing you to press up-arrow to repeat your mistakes"
-    at_gnu 8.2 &&
+    at https://ftp.gnu.org/gnu/readline/readline-8.3.tar.gz &&
     o && bd &&
-    sed -i 's/-Wl,-rpath,[^ ]*//' support/shobj-conf &&
+    #sed -i 's/-Wl,-rpath,[^ ]*//' support/shobj-conf &&
     cf --disable-static --with-curses &&
-    LIBS="-lncursesw" mo SHLIB_LIBS="-lncursesw" && mi &&
+    mo SHLIB_LIBS="-lncursesw" && mi &&
     a32 --disable-static --with-curses && mo32 && mi32
 }
 
@@ -79,7 +99,7 @@ ins_acl() {
 ins_bc() {
     at_desc "A calculator for when you are too lazy to open your phone"
     at https://github.com/gavinhoward/bc/releases/download/7.0.3/bc-7.0.3.tar.xz &&
-    o && CC='gcc -std=c99' ca
+    o && cf_all="--prefix=/usr" CC='gcc -std=c99' ca
 }
 
 ins_gawk() {
@@ -127,7 +147,7 @@ ins_groff() {
 ins_expat() {
     at_desc "Parsing XML so you don't have to suffer directly"
     at https://github.com/libexpat/libexpat/releases/download/R_2_7_3/expat-2.7.3.tar.xz &&
-    $ru && make distclean && r32 --disable-static
+    oa && make distclean && r32 --disable-static
 }
 
 ins_less() {
@@ -135,7 +155,10 @@ ins_less() {
     at http://www.greenwoodsoftware.com/less/less-679.tar.gz &&
     oa --prefix=/usr --sysconfdir=/etc
 }
-
+ins_acpid(){
+	at https://downloads.sourceforge.net/acpid2/acpid-2.0.34.tar.xz &&
+	oa
+}
 ins_shadow() {
     at_desc "Hiding your terrible passwords since forever"
     at https://github.com/shadow-maint/shadow/releases/download/4.16.0/shadow-4.16.0.tar.xz &&
@@ -153,15 +176,20 @@ ins_psmisc() {
 }
 
 ins_procps_ng() {
+	project="procps-ng"
     at_desc "Spying on what your CPU is actually doing"
-    src="procps"
+    project="procps"
     at https://gitlab.com/procps-ng/procps/-/archive/v4.0.6/procps-v4.0.6.tar.gz v4.0.6 && 
-    oa \
+    cf_auto=1 oa \
         --docdir=/usr/share/doc/procps-ng-4.0.5 \
         --build=x86_64-club-linux-gnu \
         --disable-static \
         --disable-kill \
         --enable-watch8bit
+}
+
+ins_pkgconf(){
+	at https://distfiles.dereferenced.org/pkgconf/pkgconf-1.1.0.tar.xz && oa
 }
 
 # Compression
@@ -183,12 +211,16 @@ ins_bzip2() {
     mia="PREFIX=/usr" &&
     mo && mi && 
     cp -av libbz2.so.* /usr/lib &&
-    ln -sv libbz2.so.1.0.8 /usr/lib/libbz2.so &&
+    if [ ! -f "/usr/lib/libbz2.so" ]; then
+		ln -sv libbz2.so.1.0.8 /usr/lib/libbz2.so
+	fi &&
     cp -v bzip2-shared /usr/bin/bzip2 &&
     for i in /usr/bin/{bzcat,bunzip2}; do ln -sfv bzip2 $i; done &&
     rm -fv /usr/lib/libbz2.a
 }
-
+ins_dbus(){
+	at  https://dbus.freedesktop.org/releases/dbus/dbus-1.16.2.tar.xz && oa
+}
 ins_bzip232() {
     at_desc "Bzip2, but make it retro (32-bit)"
     project="bzip2"
@@ -201,14 +233,13 @@ ins_bzip232() {
     ln -sf libbz2.so.1.0.8 /usr/lib32/libbz2.so &&
     ln -sf libbz2.so.1.0.8 /usr/lib32/libbz2.so.1 &&
     ln -sf libbz2.so.1.0.8 /usr/lib32/libbz2.so.1.0 &&
-    install -Dm644 libbz2.a /usr/lib32/libbz2.a &&
-    di
+    install -Dm644 libbz2.a /usr/lib32/libbz2.a 
 }
 
 ins_xz() {
     at_desc "Squishing files so small they practically disappear"
     at https://github.com/tukaani-project/xz/releases/download/v5.6.2/xz-5.6.2.tar.gz &&
-    oa && a32
+    cf_reconf=0 oa && a32
 }
 
 ins_lz4() {
@@ -283,7 +314,7 @@ ins_zfs() {
 ins_e2fsprogs() {
     at_desc "Keeping your ext4 filesystem from spontaneously combusting"
     at https://www.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v1.47.4/e2fsprogs-1.47.4.tar.gz &&
-    $r --sysconfdir=/etc \
+    oa --sysconfdir=/etc \
         --enable-elf-shlibs \
         --disable-libblkid \
         --disable-libuuid \
@@ -301,17 +332,14 @@ ins_fuse() {
 
 ins_kmod() {
     at_desc "Jamming code into the kernel while it's running"
-    at https://www.kernel.org/pub/linux/utils/kernel/kmod/kmod-32.tar.xz &&
-    oa --prefix=/usr --sysconfdir=/etc --with-zlib --with-xz --with-rootlibdir=/usr/lib &&
-    make distclean &&
-    cf32 --prefix=/usr --sysconfdir=/etc --with-zlib --with-xz --with-rootlibdir=/usr/lib32 --host=i686-pc-linux-gnu &&
-    mo && mi32
+    at https://www.kernel.org/pub/linux/utils/kernel/kmod/kmod-34.2.tar.xz &&
+    oa -Dmanpages=false && mess32  -Dmanpages=false
 }
 
 ins_eudev() {
     at_desc "Managing devices without angering the systemd overlords"
     at https://github.com/eudev-project/eudev/releases/download/v3.2.14/eudev-3.2.14.tar.gz &&
-    $r
+    oa && echo "trampa porque el install obliga a que pueda hacer enlace y ya existe"
 }
 
 ins_pciutils() {
@@ -322,9 +350,22 @@ ins_pciutils() {
     make PREFIX=/usr SHAREDIR=/usr/share/hwdata SHARED=yes install install-lib &&
     chmod -v 755 /usr/lib/libpci.so
 }
+ins_asciidoc(){
+	at https://github.com/asciidoc/asciidoc-py3/releases/download/9.1.0/asciidoc-9.1.0.tar.gz && oa
+}
 
-ins_lm_sensors() {
+ins_mbpfan(){
+	at https://github.com/linux-on-mac/mbpfan/archive/refs/tags/v2.4.0.tar.gz 2.4.0 tar.gz && o && mo && mi
+}
+ins_powertop() {
+	at https://github.com/fenrus75/powertop/archive/refs/tags/v2.16-rc2.tar.gz 2.16-rc2 && oa
+}
+ins_links(){
+	at http://links.twibright.com/download/links-2.30.tar.bz2 && o
+	sed '/*strchr/s/cast_const_char //g' -i ftp.c &&
+	ca
+}
+ins_lm-sensors() {
     at_desc "Telling you exactly how close your CPU is to melting"
-    at "https://github.com/lm-sensors/lm-sensors/archive/refs/tags/V3-6-2.tar.gz" 3-6-2 tar.gz && 
-    $r
+    at "https://github.com/lm-sensors/lm-sensors/archive/refs/tags/V3-6-2.tar.gz" 3-6-2 tar.gz lm-sensors && o &&  make install
 }

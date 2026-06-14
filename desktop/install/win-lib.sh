@@ -1,34 +1,16 @@
 at_x(){
-	at https://www.x.org/pub/individual/lib/$src-$1.tar.xz
-	return $?
+	at https://www.x.org/pub/individual/lib/$project-$1.tar.xz
 }
 xlib(){
-	at_x $1 &&  $rx && make distclean && r32
-	return $?
+	at_x $1 && oa && r32
 }
 xapp(){
-	at https://www.x.org/pub/individual/app/$src-$1.tar.xz &&  $rxs
-	return $?
+	at https://www.x.org/pub/individual/app/$project-$1.tar.xz && 
+	oa 
 }
 
-ins_libpng(){
-	at  https://downloads.sourceforge.net/libpng/libpng-1.6.50.tar.xz && $r && make clean && r32
-	return $?
-}
 
-ins_freetype(){
-	at https://downloads.sourceforge.net/freetype/freetype-2.14.1.tar.xz &&\
-	o && bd && sed -ri "s:.*(AUX_MODULES.*valid):\1:" modules.cfg &&
 
-sed -r "s:.*(#.*SUBPIXEL_RENDERING) .*:\1:" \
-    -i include/freetype/config/ftoption.h  &&
-
-ca --prefix=/usr --enable-freetype-config --disable-static &&\
-	make clean &&
-	cf32 --prefix=/usr --enable-freetype-config --disable-static && mo && mi32
-
-	return $?
-}
 ins_wmctrl(){
 	at https://manned.org/pkg/arch/wmctrl/1.07-6 && $r	
 	return $?
@@ -36,538 +18,385 @@ ins_wmctrl(){
 
 
 ins_fontconfig(){
-	 at https://gitlab.freedesktop.org/api/v4/projects/890/packages/generic/fontconfig/2.17.1/fontconfig-2.17.1.tar.xz &&\
-	 $r --sysconfdir=/etc    \
+	 at https://gitlab.freedesktop.org/api/v4/projects/890/packages/generic/fontconfig/2.17.1/fontconfig-2.17.1.tar.xz &&
+	 oa --sysconfdir=/etc    \
             --localstatedir=/var \
             --disable-docs       \
-            --docdir=/usr/share/doc/fontconfig-2.17.1
-	 return $?
+            --docdir=/usr/share/doc/fontconfig-2.17.1 && r32
 }
 
 ins_util_macros(){
-	at https://www.x.org/pub/individual/util/util-macros-1.20.2.tar.xz && $rx
-	return $?
+	project="util-macros"
+	at https://www.x.org/pub/individual/util/util-macros-1.20.2.tar.xz && oa
 }
 
 ins_xorgproto(){
-	at https://xorg.freedesktop.org/archive/individual/proto/xorgproto-2024.1.tar.xz && $mu
-	return $?
+	at https://xorg.freedesktop.org/archive/individual/proto/xorgproto-2024.1.tar.xz && oa && o && r32
 }
 ins_libXau() {
-    at https://www.x.org/pub/individual/lib/libXau-1.0.12.tar.gz && \
-    $r && make distclean && r32
-    return $?
+    at https://www.x.org/pub/individual/lib/libXau-1.0.12.tar.gz && oa && r32
 }
 ins_libXdmcp() {
-    at https://www.x.org/pub/individual/lib/libXdmcp-1.1.5.tar.gz && \
-    $rx && make distclean && r32
+    at https://www.x.org/pub/individual/lib/libXdmcp-1.1.5.tar.gz && oa && r32
     return $?
 }
 ins_xcb_proto(){
-	 at https://xorg.freedesktop.org/archive/individual/proto/xcb-proto-1.17.0.tar.xz && $rx
-	return $?
+	project="xcb-proto"
+	 at https://xorg.freedesktop.org/archive/individual/proto/xcb-proto-1.17.0.tar.xz && oa
 }
 ins_libxcb() {
-    at https://xorg.freedesktop.org/archive/individual/lib/libxcb-1.17.0.tar.xz && \
-    $rx --without-doxygen && make distclean && r32 --without-doxygen
-    return $?
+    at https://xorg.freedesktop.org/archive/individual/lib/libxcb-1.17.0.tar.xz &&
+    oa --without-doxygen &&  r32 --without-doxygen
 }
 ins_xtrans() {
-    at https://www.x.org/pub/individual/lib/xtrans-1.6.0.tar.gz && \
-    $rx 
-    return $?
-}
-ins_libX11() {
-    at https://www.x.org/pub/individual/lib/libX11-1.8.12.tar.gz && \
-    $rx && make distclean && r32 
-    return $?
+    at https://www.x.org/pub/individual/lib/xtrans-1.6.0.tar.gz && oa
 }
 
+ins_libX11() {
+    at https://www.x.org/pub/individual/lib/libX11-1.8.12.tar.gz && 
+    oa && make distclean && r32 
+}
 ins_libXext() {
-    at https://www.x.org/pub/individual/lib/libXext-1.3.6.tar.gz && \
-    $rx && make distclean && r32
-    return $?
+    at https://www.x.org/pub/individual/lib/libXext-1.3.6.tar.gz && oa && r32
 }
 ins_libFS() {
-    at https://www.x.org/pub/individual/lib/libFS-1.0.10.tar.gz && \
-    $rx && make distclean && r32
-    return $?
+    at https://www.x.org/pub/individual/lib/libFS-1.0.10.tar.gz && oa && r32
 }
 ins_libICE() {
-    at_x 1.0.10 && $rx && make distclean && r32
-    return $?
+    at_x 1.1.2 && oa && r32
 }
 ins_libSM() {
     xlib 1.2.6
-    return $?
 }
 ins_libXScrnSaver(){
 	xlib 1.2.5
-	return $?
 }
 ins_libXt(){
 	xlib 1.3.1
-	return $?
 }
 ins_libXmu(){
 	xlib 1.2.1
-	return $?
 }
 ins_libXpm(){
 	xlib 3.5.17
-	return $?
 }
 ins_libXaw(){
 	xlib 1.0.16
-	return $?
 }
 ins_libXfixes(){
 	xlib 6.0.2
-	return $?
 }
 ins_libXcomposite(){
 	xlib 0.4.6
-	return $?
 }
 ins_libXrender(){
 	xlib 0.9.12
-	return $?
 }
 ins_libXcursor(){
 	xlib 1.2.3
-	return $?
 }
 ins_libXdamage(){
 	xlib 1.1.6
-	return $?
 }
 ins_libfontenc(){
 	xlib 1.1.8
-	return $?
 }
 ins_libXfont2(){
 	xlib 2.0.7
-	return $?
 }
 ins_libXft(){
 	xlib 2.3.9
-	return $?
 }
 ins_libXi(){
 	xlib 1.8.2
-	return $?
 }
 ins_libXinerama(){
 	xlib 1.1.5
-	return $?
 }
 ins_libXrandr(){
 	xlib 1.5.4
-	return $?
 }
 ins_libXres(){
 	xlib 1.2.3
-	return $?
 }
 ins_libXtst(){
 	xlib 1.2.5
-	return $?
 }
 ins_libXv(){
 	xlib 1.0.13
-	return $?
 }
 ins_libXvMC(){
 	xlib 1.0.14
-	return $?
 }
 ins_libXxf86dga(){
 	xlib 1.1.6
-	return $?
 }
 
 ins_libXxf86vm(){
 	xlib 1.1.6
-	return $?
 }
 ins_libpciaccess(){
-	
-	at_x 0.18.1 &&  $mu && $mu32
-	return $?
+	at_x 0.18.1 &&  oa && mes32
 }
 ins_libxkbfile(){
-	xlib 1.1.3
-	return $?
+	xlib 1.1.3 
 }
 ins_libxshmfence(){
 	xlib 1.3.3
-	return $?
 }
 ins_libXpresent(){
 	xlib 1.0.2
-	return $?
 }
 ins_libxcvt(){
-	at_x 0.1.3  &&  $mu && $mu32
-	return $?
+	xlib 0.1.3 
 }
 
 ins_xcb_util(){
-	src="xcb-util"
-	at https://xcb.freedesktop.org/dist/xcb-util-0.4.1.tar.xz && $rx && make distclean && r32
-	return $?
+	project="xcb-util"
+	at https://xcb.freedesktop.org/dist/xcb-util-0.4.1.tar.xz && oa && make distclean && r32
 }
-
 ins_xcbutilimage(){
-	src="xcb-util-image"
+	project="xcb-util-image"
 	xlib 0.4.1
-	return $?
 }
 ins_xcbutilkeysyms(){
-	src="xcb-util-keysyms"
+	project="xcb-util-keysyms"
 	xlib 0.4.1
-	return $?
 }
 ins_xcbutilrenderutil(){
-	src="xcb-util-renderutil"
+	project="xcb-util-renderutil"
 	xlib 0.3.10
-	return $?
 }
 ins_xcbutilwm(){
-	src="xcb-util-wm"
+	project="xcb-util-wm"
 	xlib 0.4.2
-	return $?
 }
 
 ins_xcbutilcursor(){
-	src="xcb-util-cursor"
+	project="xcb-util-cursor"
 	xlib 0.1.6
-	return $?
-}
-
-
-
-
-
-ins_mingw_headers() {
-    # mingw-w64 vive en sourceforge
-    src="mingw-w64"
-    at https://github.com/mingw-w64/mingw-w64/archive/refs/tags/v13.0.0.tar.gz 13.0.0 &&\
-    o && wbd
-    
-    # el configure está en un subdirectorio
-    cd "$bdir/$src"
-    "$sdir/$src/mingw-w64-headers/configure" \
-        --prefix=$prefix \
-        --host=$otar
-        
-    mo && mi
-}
-ins_mingw_w64(){
-	at https://github.com/mingw-w64/mingw-w64/archive/refs/tags/v13.0.0.tar.gz 13.0.0 &&\
-	o && wbd && bd && ca --prefix=/usr --enable-lib32 --enable-lib64 --enable-experimental --host=x86_64-w64-mingw32
-	
-	return $?
 }
 
 ins_xbitmaps(){
 	at  https://www.x.org/pub/individual/data/xbitmaps-1.1.3.tar.xz &&\
 	o && cf --prefix=/usr && mi
-	return $?
 }
 
 
 ins_iceauth(){
 	xapp 1.0.10
-	return $?
 }
 
 ins_mkfontscale(){
     xapp 1.2.3
-    return $?
 }
 
 ins_sessreg(){
-    xapp 1.1.4
-    return $?
+    cf_mes_all="--prefix=/usr" xapp 1.1.4
 }
-
 ins_setxkbmap(){
     xapp 1.3.4
-    return $?
 }
-
 ins_smproxy(){
     xapp 1.0.8
-    return $?
 }
-
 ins_xauth(){
     xapp 1.1.4
-    return $?
 }
-
 ins_xcmsdb(){
     xapp 1.0.7
-    return $?
 }
-
 ins_xcursorgen(){
     xapp 1.0.9
-    return $?
 }
-
 ins_xdpyinfo(){
     xapp 1.4.0
-    return $?
 }
-
 ins_xdriinfo(){
     xapp 1.0.8
-    return $?
 }
-
 ins_xev(){
     xapp 1.2.6
-    return $?
 }
-
 ins_xgamma(){
     xapp 1.0.8
-    return $?
 }
-
 ins_xhost(){
     xapp 1.0.10
-    return $?
 }
-
 ins_xinput(){
     xapp 1.6.4
-    return $?
 }
-
 ins_xkbcomp(){
     xapp 1.4.7
-    return $?
 }
-
 ins_xkbevd(){
     xapp 1.1.6
-    return $?
 }
 
 ins_xkbutils(){
     xapp 1.0.6
-    return $?
 }
 
 ins_xkill(){
     xapp 1.0.6
-    return $?
 }
 
 ins_xlsatoms(){
     xapp 1.1.4
-    return $?
 }
 
 ins_xlsclients(){
     xapp 1.1.5
-    return $?
 }
-
 ins_xmessage(){
     xapp 1.0.7
-    return $?
 }
-
 ins_xmodmap(){
     xapp 1.0.11
-    return $?
 }
-
 ins_xpr(){
     xapp 1.2.0
-    return $?
 }
 
 ins_xprop(){
     xapp 1.2.8
-    return $?
 }
 
 ins_xrandr(){
     xapp 1.5.3
-    return $?
 }
 
 ins_xrdb(){
     xapp 1.2.2
-    return $?
 }
 
 ins_xrefresh(){
     xapp 1.1.0
-    return $?
 }
 
 ins_xset(){
     xapp 1.2.5
-    return $?
 }
 
 ins_xsetroot(){
     xapp 1.1.3
-    return $?
 }
 
 ins_xvinfo(){
     xapp 1.1.5
-    return $?
 }
 
 ins_xwd(){
     xapp 1.0.9
-    return $?
 }
 
 ins_xwininfo(){
     xapp 1.1.6
-    return $?
 }
 
 ins_xwud(){
     xapp 1.0.7
-    return $?
 }
 
 ins_xcursor_themes(){
+	project="xcursor-themes"
 	at  https://www.x.org/pub/individual/data/xcursor-themes-1.0.7.tar.xz && oa --prefix=/usr
-	return $?
 }
 
 
 xfont() {
     local v=$1
-    local u="https://www.x.org/pub/individual/font/$src-$v.tar.xz"
-    
-    at "$u" "$v"
+    local u="https://www.x.org/pub/individual/font/$project-$v.tar.xz"
+    at "$u" "$v" &&
     oa --prefix=/usr
-    return $?
 }
 
 ins_font_util() {
+	project="font-util"
     xfont 1.4.1
-    return $?
 }
 
 ins_encodings() {
     xfont 1.1.0
-    return $?
 }
 
 ins_font_alias() {
+	project="font-alias"
     xfont 1.0.5
-    return $?
 }
 
 ins_font_adobe_utopia_type1() {
+	project="font-adobe-utopia-type1"
     xfont 1.0.5
-    return $?
 }
 
 ins_font_bh_ttf() {
+	project="font-bh-ttf"
     xfont 1.0.4
-    return $?
 }
 
 ins_font_bh_type1() {
+	project="font-bh-type1"
     xfont 1.0.4
-    return $?
 }
 
 ins_font_ibm_type1() {
+	project="font-ibm-type1"
     xfont 1.0.4
-    return $?
 }
 
 ins_font_misc_ethiopic() {
+	project="font-ibm-type1"
     xfont 1.0.5
-    return $?
 }
 
 ins_font_xfree86_type1() {
+	project="font-xfree86-type1"
     xfont 1.0.5
-    return $?
 }
 
-
-
 ins_xorg_server(){
-	at https://www.x.org/pub/individual/xserver/xorg-server-21.1.18.tar.xz &&\
-	$mur  --localstatedir=/var   \
+	project="xorg-server"
+	at https://www.x.org/pub/individual/xserver/xorg-server-21.1.18.tar.xz &&
+	oa  --localstatedir=/var   \
       -D glamor=true         \
       -D dri3=true \
       -D udev=true \
       -D dtrace=false \
       -D xkb_output_dir=/var/lib/xkb
-    return $?
 }
-
-
-
-
-ins_xkeyboard_config(){
-	at  https://www.x.org/pub/individual/data/xkeyboard-config/xkeyboard-config-2.45.tar.xz && $mur
+ins_xkeyboard-config(){
+	at  https://www.x.org/pub/individual/data/xkeyboard-config/xkeyboard-config-2.45.tar.xz && oa
 }
-
-
 ins_luit(){
-	at https://invisible-mirror.net/archives/luit/luit-20240910.tgz &&\
-	$rx
-	return $?
+	at https://invisible-mirror.net/archives/luit/luit-20240910.tgz && oa
 }
 	
-
-
-
-
 # 2. librería de lógica (gestos, aceleración, etc)
 ins_libinput() {
-    at " https://gitlab.freedesktop.org/libinput/libinput/-/archive/1.29.0/libinput-1.29.0.tar.gz" &&\
-    $mur -Ddocumentation=false -Dtests=false -Ddebug-gui=false -Dlibwacom=false -Dudev-dir=/usr/lib/udev
-   return $?
+    at " https://gitlab.freedesktop.org/libinput/libinput/-/archive/1.29.0/libinput-1.29.0.tar.gz" &&
+    oa -Ddocumentation=false -Dtests=false -Ddebug-gui=false -Dlibwacom=false -Dudev-dir=/usr/lib/udev
 }
-ins_xf86_video_fbdev() {
-	at https://www.x.org/pub/individual/driver/xf86-video-fbdev-0.5.0.tar.bz2 &&\
-	$rx
-	return $?
+ins_xf86-video-fbdev() {
+	at https://www.x.org/pub/individual/driver/xf86-video-fbdev-0.5.0.tar.bz2 && oa
 }
-ins_xf86_input_evdev() {
-    at "https://www.x.org/pub/individual/driver/xf86-input-evdev-2.11.0.tar.xz" && $rx
-    return $?
+ins_xf86-input-evdev() {
+    at "https://www.x.org/pub/individual/driver/xf86-input-evdev-2.11.0.tar.xz" && oa
 }
-
-ins_xf86_input_synaptics(){
-	at  https://www.x.org/pub/individual/driver/xf86-input-synaptics-1.10.0.tar.xz && $rx
-	
-	return $?
+ins_xf86-input-synaptics(){
+	at  https://www.x.org/pub/individual/driver/xf86-input-synaptics-1.10.0.tar.xz && oa
 }
-
-# 3. el "pegamento" para el servidor xorg
-ins_xf86_input_libinput() {
-    at "https://www.x.org/archive/individual/driver/xf86-input-libinput-1.4.0.tar.xz" && $rx
-    return $?
+ins_xf86-video-intel() {
+	at https://anduin.linuxfromscratch.org/BLFS/xf86-video-intel/xf86-video-intel-20210222.tar.xz && oa
+}
+ins_xf86-input-libinput() {
+    at "https://www.x.org/archive/individual/driver/xf86-input-libinput-1.4.0.tar.xz" && oa
 }
 
-
-ins_xf86_video_intel(){
-	at  https://anduin.linuxfromscratch.org/BLFS/xf86-video-intel/xf86-video-intel-20210222.tar.xz &&\
-
-		 $mur -Dvalgrind=false -Dkms=true -Dums=false -Dxvmc=false
-	return $?
-	
+ins_xf86-video-intel(){
+	at  https://anduin.linuxfromscratch.org/BLFS/xf86-video-intel/xf86-video-intel-20210222.tar.xz &&
+	oa -Dvalgrind=false -Dkms=true -Dums=false -Dxvmc=false	
 }
 
 
@@ -704,11 +533,9 @@ ins_libjpeg_turbo() {
     -DENABLE_STATIC=FALSE \
     -DCMAKE_INSTALL_DEFAULT_LIBDIR=lib \
     -DCMAKE_SKIP_INSTALL_RPATH=ON \
-    "$sdir/$src" && \
+    "$sdir/$project" && \
   mo && \
-  mi && \
-  di
-  return $?
+  mi 
 }
 
 ins_at_spi2_core() {
@@ -723,13 +550,7 @@ ins_at_spi2_atk() {
   return $?
 }
 
-ins_dbus(){
-	at  https://dbus.freedesktop.org/releases/dbus/dbus-1.16.2.tar.xz &&\
-	$mur  --wrap-mode=nofallback \
-            -D systemd=disabled 
-	return $?
-            
-		}
+
 
 ins_fribidi() {
   at  https://github.com/fribidi/fribidi/releases/download/v1.0.16/fribidi-1.0.16.tar.xz && $mur
@@ -764,10 +585,8 @@ ins_libxfce4ui(){
 
 
 ins_harfbuzz(){
-	at  https://github.com/harfbuzz/harfbuzz/releases/download/12.1.0/harfbuzz-12.1.0.tar.xz &&\
-	$mur && $mu32
-	return $?
-	
+	at  https://github.com/harfbuzz/harfbuzz/releases/download/12.1.0/harfbuzz-12.1.0.tar.xz &&
+	oa && mes32
 }
 
 
@@ -801,12 +620,6 @@ ins_libva_utils(){
 	return $?
 }
 
-ins_libxkbfile() {
-    at https://www.x.org/pub/individual/lib/libxkbfile-1.1.3.tar.gz && \
-    o && ./configure --help | more ; exit
-    $r && make distclean && r32
-    return $?
-}
 
 ins_librsvg(){
 	at https://download.gnome.org/sources/librsvg/2.61/librsvg-2.61.3.tar.xz &&\
@@ -930,4 +743,3 @@ ins_imlib2(){
 	return $?
 }
 	
-run_item

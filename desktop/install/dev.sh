@@ -1,7 +1,6 @@
 ins_gcc(){
 	
 	ato https://ftp.rediris.es/mirror/GNU/gcc/gcc-15.2.0/gcc-15.2.0.tar.xz &&\
-	
 	sed -e '/m64=/s/lib64/lib/' \
     -e '/m32=/s/m32=.*/m32=..\/lib32$(call if_multiarch,:i386-linux-gnu)/' \
     -i.orig gcc/config/i386/t-linux64 &&\
@@ -24,41 +23,32 @@ ins_gcc(){
              --disable-bootstrap         \
              --disable-fixincludes       \
              --with-system-zlib
-     
 }
 
 ins_patch(){
-	at_gnu 2.8 && $r
-	return $?
+	at_gnu 2.8 && oa
 }
 ins_diffutils(){
-    # Utilidades para comparar ficheros, esencial para parches y desarrollo.
-    at_gnu 3.12 && $r
-    return $?
+    at_gnu 3.12 && oa
 }
 ins_make(){
-	at_gnu 4.4.1 && $r
-	return $?
+	at_gnu 4.4.1 && oa
 }
 ins_m4(){
-	ato gnu 1.4.20 &&\
-	sed 's/\[\[__nodiscard__]]//' -i lib/config.hin &&\
-	sed 's/test-stdalign\$(EXEEXT) //' -i tests/Makefile.in &&\
-	cf --prefix=/usr && mo && mi && di
-	return $?
+	at_gnu 1.4.20 && o &&
+	sed 's/\[\[__nodiscard__]]//' -i lib/config.hin &&
+	sed 's/test-stdalign\$(EXEEXT) //' -i tests/Makefile.in &&
+	ca
 }
 ins_autoconf(){
 	at_gnu 2.72 && oa 
-	return $?
 }
 ins_automake(){
-    # Crea 'Makefile.in' para ser usados por Autoconf.
     at_gnu 1.18.1 && oa
-    return $?
 }
 ins_texinfo(){
-	at_gnu 7.2 && o && sed 's/! $output_file eq/$output_file ne/' -i tp/Texinfo/Convert/*.pm && $r
-	return $?
+	at_gnu 7.2 && o &&
+	sed 's/! $output_file eq/$output_file ne/' -i tp/Texinfo/Convert/*.pm && ca
 }
 
 
@@ -79,7 +69,7 @@ ins_pkgconf(){
 }
 
 ins_perl(){
-	  at https://www.cpan.org/src/5.0/perl-5.42.0.tar.gz && o && bd &&\
+	  at https://www.cpan.org/src/5.0/perl-5.42.0.tar.gz && o && bd &&
 	export BUILD_ZLIB=False
 export BUILD_BZIP2=0
 sh Configure -des                                          \
@@ -94,7 +84,12 @@ sh Configure -des                                          \
              -D pager="/usr/bin/less -isR"                 \
              -D useshrplib                                 \
              -D usethreads
-   return $?
+	cd $sdir/$project &&
+    sed -i -e "s/d_perl_lc_all_category_positions_init=.*/d_perl_lc_all_category_positions_init='define'/g" \
+	-e "s/d_perl_lc_all_separator=.*/d_perl_lc_all_separator='define'/g" \
+	-e "s/d_perl_lc_all_uses_name_value_pairs=.*/d_perl_lc_all_uses_name_value_pairs='define'/g" config.sh &&\
+	mo && mi &&
+	unset BUILD_ZLIB BUILD_BZIP2 
 }
 
 
@@ -138,13 +133,10 @@ ins_gdbm(){
 }
 
 ins_sqlite(){
-    # Motor de base de datos SQL embebido.
-    src="sqlite-autoconf"
-    # Activamos FTS5, una extensión muy útil para búsqueda de texto completo.
+    project="sqlite-autoconf"
     at https://www.sqlite.org/2025/sqlite-autoconf-3500400.tar.gz &&\
-    CFLAGS="-DSQLITE_ENABLE_FTS5" $rud && make distclean &&\
-    CFLAGS="-m32 -DSQLITE_ENABLE_FTS5" r32 --disable-static --host=i686-pc-linux-gnu
-    return $?
+    CFLAGS="-DSQLITE_ENABLE_FTS5" oa && make distclean &&\
+    CFLAGS="-m32 -DSQLITE_ENABLE_FTS5" r32 --disable-static --host=i686-club-linux-gnu
 }
 ins_markupsafe(){
 	pip3 install Markupsafe
@@ -161,27 +153,47 @@ ins_python(){
     oa --prefix=/usr --enable-shared --with-system-expat  --enable-optimizations  --without-static-libpython --with-system-ffi --with-openssl=/usr --enable-optimizations
     return $?
 }
-
+ins_flit_core(){
+	pip3 install --no-cache-dir --ignore-installed --break-system-packages flit-core
+}
+ins_packaging(){
+	pip3 install --no-cache-dir --ignore-installed --break-system-packages packaging
+}
+ins_wheel(){
+	pip3 install --no-cache-dir --ignore-installed --break-system-packages wheel
+}
+ins_setuptools(){
+	pip3 install --no-cache-dir --ignore-installed --break-system-packages setuptools
+}
 ins_ninja(){
 	export NINJAJOBS=4
-	at https://github.com/ninja-build/ninja/archive/refs/tags/v1.12.1.tar.gz 1.12.1 &&\
-	o && python3 configure.py --bootstrap &&\
-	install -vm755 ninja /usr/bin/ &&\
-	install -vDm644 misc/bash-completion /usr/share/bash-completion/completions/ninja &&\
+	at https://github.com/ninja-build/ninja/archive/refs/tags/v1.12.1.tar.gz 1.12.1 &&
+	o && python3 configure.py --bootstrap &&
+	install -vm755 ninja /usr/bin/ &&
+	install -vDm644 misc/bash-completion /usr/share/bash-completion/completions/ninja &&
 	install -vDm644 misc/zsh-completion  /usr/share/zsh/site-functions/_ninja 
-	return $?
 }
 ins_meson(){
-	pip3 install meson 
-	return $?
+	pip3 install --no-cache-dir --ignore-installed --break-system-packages meson 
 }
-
-
 ins_git(){
-	at https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.51.0.tar.gz &&\
-	$r --with-openssl --without-tcltk
-	return $?
+	at https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.51.0.tar.gz &&
+	oa --with-openssl --without-tcltk
 }
+
+ins_libxslt(){
+	at https://download.gnome.org/sources/libxslt/1.1/libxslt-1.1.45.tar.xz && oa
+	
+}
+ins_xmlto(){
+	at https://pagure.io/xmlto/archive/0.0.29/xmlto-0.0.29.tar.gz && o && 
+	
+	autoreconf -fiv                                  &&
+	LINKS="/usr/bin/links" ./configure --prefix=/usr &&
+
+	mo && mi
+}
+
 
 ins_cmake(){
 	at https://github.com/Kitware/CMake/releases/download/v4.3.0-rc1/cmake-4.3.0-rc1.tar.gz 4.3.0-rc1 && o && bd &&\
@@ -194,38 +206,39 @@ ins_cmake(){
             --no-system-librhash && mo && mi && di 
    return $?
 }
-ins_llvm(){
+ins_SPIRV-LLVM-Translator(){
+	at https://github.com/KhronosGroup/SPIRV-LLVM-Translator/archive/v22.1.0/SPIRV-LLVM-Translator-22.1.0.tar.gz && cmn -D CMAKE_SKIP_INSTALL_RPATH=ON                 \
+      -D LLVM_EXTERNAL_SPIRV_HEADERS_SOURCE_DIR=/usr 
+     
+}
+ins_llvm-project(){
 
 
-    src="cmake" 
-    at https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.2/cmake-21.1.2.src.tar.xz && o &&\
-    src="llvm-third-party" 
-    at https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.2/third-party-21.1.2.src.tar.xz && o &&\
-    src="llvm" 
-    at https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.2/llvm-21.1.2.src.tar.xz && o &&\
     
+    at https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.0/llvm-project-22.1.0.src.tar.xz && o &&
 
-	#mv $sdir/cmake/Modules/* $sdir/$src/cmake/modules &&\
-	#mv $sdir/third-party $sdir/$src &&\
-	sed '/LLVM_COMMON_CMAKE_UTILS/s@../cmake@llvm-cmake@'          \
-    -i CMakeLists.txt                                                 &&\
-	sed '/LLVM_THIRD_PARTY_DIR/s@../third-party@llvm-third-party@' \
-    -i cmake/modules/HandleLLVMOptions.cmake &&\
-    wbd && bd &&\
-       cmn -D CMAKE_INSTALL_PREFIX=/usr           \
-      -D CMAKE_SKIP_INSTALL_RPATH=ON         \
-      -D LLVM_ENABLE_FFI=ON                  \
-      -D CMAKE_BUILD_TYPE=release            \
-      -D LLVM_BUILD_LLVM_DYLIB=ON            \
-      -D LLVM_LINK_LLVM_DYLIB=ON             \
-      -D LLVM_ENABLE_RTTI=ON                 \
-      -D LLVM_TARGETS_TO_BUILD="host;AMDGPU" \
-      -D LLVM_BINUTILS_INCDIR=/usr/include   \
-      -D LLVM_INCLUDE_BENCHMARKS=OFF         \
-      -D CLANG_DEFAULT_PIE_ON_LINUX=ON       \
-      -D CLANG_CONFIG_FILE_SYSTEM_DIR=/etc/clang
-      
-		return $?
+    grep -rl '#!.*python$' | xargs sed -i '1s/python$/python3/' &&
+    sed 's/utility/tool/' -i llvm/utils/FileCheck/CMakeLists.txt &&
+    mkdir -v llvm/build &&
+	cd       llvm/build &&
+
+	CC=gcc CXX=g++                               \
+	cmake -D CMAKE_INSTALL_PREFIX=/usr                     \
+          -D CMAKE_SKIP_INSTALL_RPATH=ON                   \
+          -D LLVM_ENABLE_FFI=ON                            \
+          -D CMAKE_BUILD_TYPE=Release                      \
+          -D LLVM_BUILD_LLVM_DYLIB=ON                      \
+          -D LLVM_LINK_LLVM_DYLIB=ON                       \
+          -D LLVM_ENABLE_RTTI=ON                           \
+          -D LLVM_TARGETS_TO_BUILD="host;AMDGPU;SPIRV"     \
+          -D LLVM_ENABLE_PROJECTS="clang"                  \
+          -D LLVM_ENABLE_RUNTIMES="compiler-rt"     \
+          -D LLVM_BINUTILS_INCDIR=/usr/include             \
+          -D LLVM_INCLUDE_BENCHMARKS=OFF                   \
+          -D CLANG_DEFAULT_PIE_ON_LINUX=ON                 \
+          -D CLANG_CONFIG_FILE_SYSTEM_DIR=/etc/clang       \
+          -W no-dev -G Ninja ..                            &&
+    ninja
 }
 
 ins_lua(){
@@ -320,11 +333,9 @@ sed 's/^.*build_wasm.*$/#[allow(unreachable_code)]&return false;/' \
 [ ! -e /usr/include/sqlite3.h ] || export LIBSQLITE3_SYS_USE_PKG_CONFIG=1
 
 python3 x.py build &&\
-
 python3 x.py install rustc std &&\
 python3 x.py install --stage=1 cargo clippy rustfmt 
-	
-	return $?
+
         
 }
 ins_cargo_c(){
@@ -333,7 +344,31 @@ ins_cargo_c(){
 [ ! -e /usr/include/sqlite3.h ] || export LIBSQLITE3_SYS_USE_PKG_CONFIG=1 
 at https://github.com/lu-zero/cargo-c/archive/v0.10.18/cargo-c-0.10.18.tar.gz &&\
 o && PATH=$PATH:/opt/rustc-1.91.0/bin/ cargo build --release && 
-install -vm755 target/release/cargo-{capi,cbuild,cinstall,ctest} /usr/bin/ && DI
+install -vm755 target/release/cargo-{capi,cbuild,cinstall,ctest} /usr/bin/ 
 
 
+}
+
+
+
+
+ins_mingw_headers() {
+    # mingw-w64 vive en sourceforge
+    src="mingw-w64"
+    at https://github.com/mingw-w64/mingw-w64/archive/refs/tags/v13.0.0.tar.gz 13.0.0 &&\
+    o && wbd
+    
+    # el configure está en un subdirectorio
+    cd "$bdir/$src"
+    "$sdir/$src/mingw-w64-headers/configure" \
+        --prefix=$prefix \
+        --host=$otar
+        
+    mo && mi
+}
+ins_mingw_w64(){
+	at https://github.com/mingw-w64/mingw-w64/archive/refs/tags/v13.0.0.tar.gz 13.0.0 &&\
+	o && wbd && bd && ca --prefix=/usr --enable-lib32 --enable-lib64 --enable-experimental --host=x86_64-w64-mingw32
+	
+	return $?
 }

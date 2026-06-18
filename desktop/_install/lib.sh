@@ -48,7 +48,7 @@ ins_pcsc(){
 url_glibc=https://ftp.gnu.org/gnu/glibc/glibc-2.43.tar.gz
 # Base
 ins_glibc(){
-	at url_glibc &&
+	at $url_glibc &&
 	o &&
 	sed -e '/unistd.h/i #include <string.h>' \
 		-e '/libc_rwlock_init/c\
@@ -143,8 +143,7 @@ ins_glibc32(){
     mo && mi32 &&
 	install -vm644 DESTDIR/usr/include/gnu/{lib-names,stubs}-32.h \
 				   /usr/include/gnu/
-	
-	return $?
+
 }
 
 

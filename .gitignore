@@ -7,7 +7,7 @@ desktop/*.img
 server/mount
 server/etc
 server/*.img
-# We are ignoring distiled projects for now 01-03-2026
+
 
 pi/out/*
 pi/tmp/*

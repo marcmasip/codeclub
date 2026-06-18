@@ -365,7 +365,27 @@ ins_links(){
 	sed '/*strchr/s/cast_const_char //g' -i ftp.c &&
 	ca
 }
+ins_dosfstools(){
+	at https://github.com/dosfstools/dosfstools/releases/download/v4.2/dosfstools-4.2.tar.gz && oa --enable-compat-symlinks
+	
+	
+}
 ins_lm-sensors() {
     at_desc "Telling you exactly how close your CPU is to melting"
     at "https://github.com/lm-sensors/lm-sensors/archive/refs/tags/V3-6-2.tar.gz" 3-6-2 tar.gz lm-sensors && o &&  make install
+}
+ins_popt(){
+	at https://ftp.osuosl.org/pub/rpm/popt/releases/popt-1.x/popt-1.19.tar.gz && 
+	oa
+}
+ins_efivar(){
+	at https://github.com/rhboot/efivar/archive/39/efivar-39.tar.gz && o &&
+	make ENABLE_DOCS=0 &&
+	make install ENABLE_DOCS=0 LIBDIR=/usr/lib
+	
+}
+ins_efibootmgr(){
+	#use efivar popt
+	at https://github.com/rhboot/efibootmgr/archive/18/efibootmgr-18.tar.gz &&
+	o && make EFIDIR=LFS EFI_LOADER=grubx64.efi && make install EFIDIR=LFS
 }

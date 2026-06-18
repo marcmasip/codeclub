@@ -142,8 +142,8 @@ ins_packages() {
     echo -e "✅ \033[1;32mInstall complete.\033[0m"
 }
 
-. install/macro.sh
-. install/$chapter.sh
+. _install/macro.sh
+. _install/$chapter.sh
 
 case $mode in
     unsafe) 	ins_$project ;;

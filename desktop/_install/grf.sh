@@ -129,19 +129,21 @@ ins_mesa(){
    -D libunwind=disabled
 }
 ins_mesa32(){
-	src="mesa"
-	at https://mesa.freedesktop.org/archive/mesa-25.2.2.tar.xz &&
+	project="mesa"
+	at https://mesa.freedesktop.org/archive/mesa-26.0.7.tar.xz &&
 	export CURL_CA_BUNDLE=/etc/ssl/certs/bundle.crt &&\
-	$mu32 \
+	o && mes32 \
       -D platforms=x11 \
-      -D gallium-drivers=r600,softpipe,radeonsi,d3d12,crocus \
+      -D gallium-drivers=r600,softpipe,radeonsi,d3d12,iris \
       -D vulkan-drivers=amd,swrast,intel_hasvk  \
-      -D glx=auto \
+       -D glvnd=enabled \
+		-D glx=dri \
       -D video-codecs=all \
       -D egl-native-platform=x11 \
       -D egl=enabled \
+       -D gbm=enabled \
       -D libunwind=disabled
-	return $?
+
 }
 # misc
 ins_ImageMagick(){

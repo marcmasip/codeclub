@@ -108,9 +108,7 @@ ins_xmms(){
 }
 
 ins_wine(){
-	at https://gitlab.winehq.org/wine/wine/-/releases/wine-11.8/downloads/wine-11.8.tar.xz &&\
-	$r
-	
-	return $?
+	at https://gitlab.winehq.org/wine/wine/-/releases/wine-11.8/downloads/wine-11.8.tar.xz &&
+	oa
 }
 

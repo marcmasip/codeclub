@@ -3,6 +3,7 @@ library/*
 !library/etc/
 !library/kernel/
 !library/script/
+!library/media/
 !library/develop/
 library/develop/*
 !library/develop/club-diag/

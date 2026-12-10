@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Single symmetrical circuit arm (top), rotated 4x around (256, 256) -->
+    <g id="arm" fill="none" stroke="#C49E52" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round">
+      <!-- Center trace + via -->
+      <path d="M 256 194 L 256 116"/>
+      <circle cx="256" cy="105" r="9.5" stroke-width="6.5"/>
+
+      <!-- Inner-left trace + rectangular pad -->
+      <path d="M 235 194 L 235 150 L 217 132 L 217 110"/>
+      <rect x="209" y="88" width="16" height="22" rx="3" fill="#C49E52" stroke="none"/>
+
+      <!-- Inner-right trace + rectangular pad -->
+      <path d="M 277 194 L 277 150 L 295 132 L 295 110"/>
+      <rect x="287" y="88" width="16" height="22" rx="3" fill="#C49E52" stroke="none"/>
+
+      <!-- Outer-left trace + via -->
+      <path d="M 214 194 L 214 166 L 180 132 L 180 121"/>
+      <circle cx="180" cy="111" r="8.5" stroke-width="6.5"/>
+
+      <!-- Outer-right trace + via -->
+      <path d="M 298 194 L 298 166 L 332 132 L 332 121"/>
+      <circle cx="332" cy="111" r="8.5" stroke-width="6.5"/>
+    </g>
+  </defs>
+
+  <!-- Outer crystal-clear cylindrical token ring -->
+  <circle cx="256" cy="256" r="214" fill="none" stroke="#185664" stroke-width="18"/>
+
+  <!-- Subtle inner rim highlight suggesting transparent glass edge -->
+  <path d="M 76.3 207.9 A 186 186 0 0 1 207.9 76.3" fill="none" stroke="#185664" stroke-width="5.5" stroke-linecap="round"/>
+
+  <!-- 4-way symmetrical circuit traces -->
+  <use href="#arm"/>
+  <use href="#arm" transform="rotate(90 256 256)"/>
+  <use href="#arm" transform="rotate(180 256 256)"/>
+  <use href="#arm" transform="rotate(270 256 256)"/>
+
+  <!-- Central IC microchip -->
+  <rect x="192" y="192" width="128" height="128" rx="15" fill="#185664"/>
+
+  <!-- Pin-1 orientation marker -->
+  <circle cx="216" cy="216" r="5.5" fill="#C49E52"/>
+</svg>

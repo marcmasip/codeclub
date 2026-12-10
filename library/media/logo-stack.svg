@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!--
+    codeclub — Isometric Stack Emblem (2 inks: #185664 petrol teal + #C49E52 warm gold)
+    Metaphor: rigid layered hardware/OS blocks underneath + light curved/folded paper sheet (software) landing on top.
+  -->
+
+  <!-- ══ LAYER 1: Bottom rigid circuit slab (largest) ══ -->
+  <g id="layer-hardware" stroke="#185664" stroke-width="8" stroke-linejoin="round" stroke-linecap="round">
+    <!-- Left extruded face (solid teal shadow side) -->
+    <polygon points="84,344 256,430 256,466 84,380" fill="#185664"/>
+    <!-- Right extruded face (white with gold PCB edge-connector pins) -->
+    <polygon points="256,430 428,344 428,380 256,466" fill="#FFFFFF"/>
+    <!-- Top face -->
+    <polygon points="256,258 428,344 256,430 84,344" fill="#FFFFFF"/>
+
+    <!-- Gold edge-connector pins on right face -->
+    <g stroke="#C49E52" stroke-width="7.5" stroke-linecap="round">
+      <line x1="286" y1="425" x2="286" y2="441"/>
+      <line x1="313" y1="411.5" x2="313" y2="427.5"/>
+      <line x1="340" y1="398" x2="340" y2="414"/>
+      <line x1="367" y1="384.5" x2="367" y2="400.5"/>
+      <line x1="394" y1="371" x2="394" y2="387"/>
+    </g>
+
+    <!-- Gold circuit traces etched on exposed top perimeter of Layer 1 -->
+    <g fill="none" stroke="#C49E52" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+      <!-- Front-left apron traces -->
+      <polyline points="172,342 142,357 166,369"/>
+      <circle cx="172" cy="372" r="4.5" fill="#C49E52" stroke="none"/>
+      <polyline points="206,370 190,378 220,393"/>
+      <circle cx="227" cy="396.5" r="4.5" fill="#C49E52" stroke="none"/>
+
+      <!-- Front-right apron traces -->
+      <polyline points="340,342 370,357 346,369"/>
+      <circle cx="340" cy="372" r="4.5" fill="#C49E52" stroke="none"/>
+      <polyline points="306,370 322,378 292,393"/>
+      <circle cx="285" cy="396.5" r="4.5" fill="#C49E52" stroke="none"/>
+    </g>
+  </g>
+
+  <!-- ══ LAYER 2: Middle rigid OS slab (smaller, resting squarely on Layer 1) ══ -->
+  <g id="layer-system" stroke="#185664" stroke-width="8" stroke-linejoin="round" stroke-linecap="round">
+    <!-- Left extruded face (solid teal) -->
+    <polygon points="138,280 256,339 256,370 138,311" fill="#185664"/>
+    <!-- Right extruded face (solid warm gold accent facet) -->
+    <polygon points="256,339 374,280 374,311 256,370" fill="#C49E52"/>
+    <!-- Top face -->
+    <polygon points="256,221 374,280 256,339 138,280" fill="#FFFFFF"/>
+
+    <!-- Landing slot guide on Layer 2 -->
+    <polygon points="256,246 322,279 256,312 190,279" fill="none" stroke="#C49E52" stroke-width="4.5" stroke-dasharray="10 9"/>
+  </g>
+
+  <!-- ══ LAYER 3: Gently curved floating paper sheet with clean inward dog-ear fold ══ -->
+  <g id="layer-paper" transform="translate(0, -24)" stroke-linejoin="round" stroke-linecap="round">
+    <!-- Main billowing isometric sheet (cut cleanly along crease A=(320,130) to B=(320,164)) -->
+    <path d="
+      M 256,96
+      C 280,108 302,120 320,130
+      L 320,164
+      C 300,180 278,196 256,210
+      C 222,192 188,176 154,162
+      C 186,138 220,116 256,96
+      Z"
+      fill="#FFFFFF" stroke="#185664" stroke-width="8"/>
+
+    <!-- Physically accurate folded right corner flap (creased along A->B, curled cleanly inward in gold) -->
+    <path d="
+      M 320,130
+      C 306,142 296,152 292,162
+      C 304,164 313,165 320,164
+      Z"
+      fill="#C49E52" stroke="#185664" stroke-width="7"/>
+
+    <!-- Minimal curved code/intent strokes following the gentle bend of the paper -->
+    <g fill="none" stroke="#C49E52" stroke-width="6" stroke-linecap="round">
+      <path d="M 222,146 C 240,155 256,163 274,171"/>
+      <path d="M 202,160 C 218,168 234,176 250,183"/>
+    </g>
+  </g>
+</svg>

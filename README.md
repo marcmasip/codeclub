@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="logo-stack.svg" alt="codeclub emblem" width="128" />
+  <img src="library/media/logo-stack-photo.png" alt="codeclub emblem" width="240" />
 </p>
 
 <h1 align="center">codeclub 🐧</h1>
@@ -48,6 +48,7 @@ An attempt to build **just enough operating system** to support modest desktop, 
 <p align="center">
   <img src="library/media/pr200.jpg" alt="PR-200 five-line orchestrator" width="760" />
 </p>
+
 ```sh
 CMD="${1:-start}"
 case "$CMD" in
@@ -70,9 +71,9 @@ Aligning the whole stack from kernel to init unlocks a few shameless *"cheap sho
 - Dense crash context embedded straight into `/var/club/error/*.report` (`--compact`)
 - Historical `min / avg / p95 / max` reports from flat `logfmt` metrics (`--report`)
 
-<!-- Drop your report/combo screenshot at assets/club-diag.png and uncomment:
+<!-- Drop your report/combo screenshot at library/media/club-diag.png and uncomment:
 <p align="center">
-  <img src="assets/club-diag.png" alt="club-diag live report and KPIs" width="760" />
+  <img src="library/media/club-diag.png" alt="club-diag live report and KPIs" width="760" />
 </p>
 -->
 
@@ -87,9 +88,9 @@ What began as a whim to stylize boot screens quietly grew into an application wi
 - Interactive accessories and clean fallbacks capable of rendering completely arbitrary widgets
 - **Zero Xorg required:** an ideal starting point for lightweight, custom graphical interfaces on embedded systems, with natural synergy alongside **`club-pi`** home automation (custom dashboards and touchscreens on Raspberry Pi directly over framebuffer)
 
-<!-- Drop your club-term screenshot at assets/club-term.png and uncomment:
+<!-- Drop your club-term screenshot at library/media/club-term.png and uncomment:
 <p align="center">
-  <img src="assets/club-term.png" alt="club-term running on framebuffer" width="760" />
+  <img src="library/media/club-term.png" alt="club-term running on framebuffer" width="760" />
   <br />
   <em>No, I didn't forget typing particle effects.</em>
 </p>

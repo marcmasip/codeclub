@@ -1,0 +1,3 @@
+club-diag
+*.o
+src/*.o

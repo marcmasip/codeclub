@@ -1,27 +1,24 @@
-# Club directory
-cdir=$(realpath "${CLUB_CDIR:-../}")
+# codeclub desktop configuration
+# Injectable via CLUB_* env vars
 
-# Temporal directory make it RAM
-tdir="${CLUB_TDIR:-/tmp/club}"
+_dsk_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+. "$_dsk_dir/../conf.sh"
 
-	# Build directory 
-	bdir="${CLUB_BDIR:-/tmp/club/build}"
+guide="desktop"
+edir="$_dsk_dir"
 
-	# Sources directory
-	sdir="${CLUB_SDIR:-/tmp/club/src}"
+# Target architecture
+otar="${CLUB_OTAR:-x86_64-club-linux-gnu}"
+otar32="${CLUB_OTAR32:-i686-club-linux-gnu}"
 
-# Library 
-ldir=$cdir/library
-
-# Target arquitechture 
-otar=x86_64-club-linux-gnu
-otar32=i686-club-linux-gnu
-
-# Output directory
+# Install output (defaults to / when running inside desktop)
 odir="${CLUB_ODIR:-/}"
+opre="${CLUB_OPRE:-/usr}"
 
-export lc_all=posix jobs=6 
-
-cf_prefix="--prefix=/usr"
-
-
+# Image / rootfs / VM defaults (used by prepare.sh, chapter/stage1.sh, test.sh)
+rootfs="${CLUB_ROOTFS:-$edir/rootfs}"
+mdir="${CLUB_MDIR:-$edir/mount}"
+oimg="${CLUB_OIMG:-$edir/sys.img}"
+osize="${CLUB_OSIZE:-2048}"
+kimg="${CLUB_KIMG:-$kdir/linux-club-mac}"
+cshell="${CLUB_CHROOT_SHELL:-bash --login}"

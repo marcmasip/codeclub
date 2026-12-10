@@ -1,0 +1,252 @@
+#!/bin/sh
+# /etc/club/club - Control en vivo de servicios, etapas, tareas, diagnóstico y apagado (symlink a /sbin/club)
+
+export CLUB_ETC="${CLUB_ETC:-/etc/club}"
+export CLUB_RUN="${CLUB_RUN:-/run/club}"
+export CLUB_VAR="${CLUB_VAR:-/var/club}"
+export CLUB_LOG="${CLUB_LOG:-/var/log/club}"
+. "$CLUB_ETC/lib.sh"
+club_load_conf
+
+usage() {
+    printf "Uso: club <comando> [argumento]\n"
+    printf "  club status [unidad]        Estado global del host, etapas, servicios y proyectos\n"
+    printf "  club diag [last|flags...]   Diagnóstico vivo (club-diag) o último arranque (last)\n"
+    printf "  club top [--watch [seg]]    Servicios cgroup2 + Top CPU/RAM + procesos D/Z\n"
+    printf "  club report [horas]         Informe histórico min/avg/p95/max (defecto: 24h)\n"
+    printf "  club metrics [now|N]        Registra muestra ahora o lista últimas N líneas\n"
+    printf "  club errors [clear]         Lista reportes en /var/club/error/ (o los limpia)\n"
+    printf "  club project <cmd> [...]    Gestiona proyectos ZFS (list|create|remove|info|backup)\n"
+    printf "  club backup [status|run|snap|sync|purge]  Backup ZFS incremental multi-destino\n"
+    printf "  club slot <cmd> [...]       Sistema A/B (status|check|prepare|try|commit|cancel|rollback)\n"
+    printf "  club start|stop|restart <unidad>  Controla servicio, etapa boot/ o tarea tasks/\n"
+    printf "  club poweroff | reboot | halt     Apagado/reinicio limpio vía PID 1\n"
+}
+
+_find_unit() {
+    _q="$1"
+    for _dir in "$CLUB_ETC/svc" "$CLUB_ETC/boot" "$CLUB_ETC/tasks"; do
+        for _f in "$_dir"/*_"${_q}".sh "$_dir"/"${_q}".sh; do
+            [ -x "$_f" ] && { printf '%s' "$_f"; return 0; }
+        done
+    done
+    return 1
+}
+
+_err_count() {
+    _c=0
+    for _ef in "$CLUB_VAR"/error/*.report "$CLUB_RUN"/error/*.report; do
+        [ -f "$_ef" ] && _c=$((_c + 1))
+    done
+    printf '%s' "$_c"
+}
+
+_show_diag() {
+    if [ "${1:-}" = "last" ]; then
+        if [ -f "$CLUB_VAR/boot.last" ]; then
+            cat "$CLUB_VAR/boot.last"
+            return 0
+        fi
+        say_warn "No existe snapshot persistente" "$CLUB_VAR/boot.last"
+        return 1
+    fi
+
+    if command -v club-diag >/dev/null 2>&1; then
+        CLUB_HOSTNAME="${CLUB_HOSTNAME:-codeclub}" \
+        CLUB_ROLE="${CLUB_ROLE:-server}" \
+        CLUB_MIN_RAM_MB="${CLUB_MIN_RAM_MB:-0}" \
+        CLUB_MIN_ROOT_MB="${CLUB_MIN_ROOT_MB:-50}" \
+        CLUB_TIME_MIN_YEAR="${CLUB_TIME_MIN_YEAR:-2025}" \
+        CLUB_NET_IFACE="${CLUB_NET_IFACE:-}" \
+        CLUB_DATA_MOUNTS="${CLUB_DATA_MOUNTS:-}" \
+        CLUB_DIAG_CONF="${CLUB_DIAG_CONF:-$CLUB_ETC/local/diag.conf}" \
+            club-diag "$@"
+        return $?
+    fi
+
+    _bst="$(cat "$CLUB_RUN/boot.state" 2>/dev/null || echo 'unknown')"
+    say "Diagnóstico $CLUB_HOSTNAME ($CLUB_ROLE)" "🩺" "boot.state=$_bst"
+    if [ -f "$CLUB_RUN/diag.env" ]; then
+        while IFS= read -r _line; do
+            [ -n "$_line" ] && printf "  %s\n" "$_line"
+        done < "$CLUB_RUN/diag.env"
+    else
+        printf "  (sin datos en %s/diag.env)\n" "$CLUB_RUN"
+    fi
+
+    printf "\n  Etapas de arranque:\n"
+    for _sf in "$CLUB_RUN"/boot/*.state; do
+        [ -f "$_sf" ] || continue
+        _sn="$(basename "$_sf" .state)"
+        IFS='|' read -r _sv _se _sd < "$_sf"
+        printf "    %-16s %-6s %s\n" "$_sn" "$_sv" "$_sd"
+    done
+}
+
+_show_errors() {
+    if [ "${1:-}" = "clear" ]; then
+        rm -f "$CLUB_VAR"/error/*.report "$CLUB_RUN"/error/*.report 2>/dev/null || true
+        say_ok "Reportes de error limpiados"
+        return 0
+    fi
+
+    _found=0
+    for _ef in "$CLUB_VAR"/error/*.report "$CLUB_RUN"/error/*.report; do
+        [ -f "$_ef" ] || continue
+        _found=1
+        _sum="$(grep '^summary:' "$_ef" 2>/dev/null | sed 's/^summary: //')"
+        printf "  ❌ %s\n     %s\n" "$_ef" "$_sum"
+    done
+    if [ "$_found" -eq 0 ]; then
+        say_ok "Sin reportes de error pendientes"
+    fi
+}
+
+_cmd="${1:-status}"
+_tgt="${2:-}"
+
+case "$_cmd" in
+    status)
+        if [ -n "$_tgt" ]; then
+            _u="$(_find_unit "$_tgt")" || { say_err "No encontrado" "$_tgt"; exit 1; }
+            "$_u" status
+        else
+            _bst="$(cat "$CLUB_RUN/boot.state" 2>/dev/null || echo 'unknown')"
+            _ec="$(_err_count)"
+            say "$CLUB_HOSTNAME ($CLUB_ROLE)" "🛡️" "state=$_bst  errors=$_ec"
+
+            if ls "$CLUB_RUN"/boot/*.state >/dev/null 2>&1; then
+                printf "  -- boot --\n"
+                for _sf in "$CLUB_RUN"/boot/*.state; do
+                    [ -f "$_sf" ] || continue
+                    _sn="$(basename "$_sf" .state)"
+                    IFS='|' read -r _sv _se _sd < "$_sf"
+                    printf "  %-18s %-10s %s\n" "$_sn" "$_sv" "$_sd"
+                done
+            fi
+
+            printf "  -- svc --\n"
+            for _s in "$CLUB_ETC"/svc/[0-9][0-9]_*.sh; do
+                [ -x "$_s" ] || continue
+                "$_s" status || true
+            done
+
+            if [ "${CLUB_ROLE:-server}" = "server" ] && [ -x "$CLUB_ETC/boot/50_project.sh" ]; then
+                printf "  -- projects --\n"
+                "$CLUB_ETC/boot/50_project.sh" status || true
+            fi
+
+            if [ -f "$CLUB_VAR/backup.state" ]; then
+                printf "  -- backup --\n"
+                while IFS='|' read -r _bk _bv _be _bdt _bdet; do
+                    [ -n "$_bk" ] || continue
+                    printf "  %-18s %-10s %s (%s)\n" "$_bk" "$_bv" "$_bdt" "$_bdet"
+                done < "$CLUB_VAR/backup.state"
+            fi
+
+            if [ "$_ec" -gt 0 ]; then
+                printf "\n"
+                say_warn "$_ec reporte(s) en /var/club/error/" "Ejecuta: club errors"
+            fi
+
+            if [ -f "$CLUB_RUN/slot.try_active" ]; then
+                _dl="$(awk -F= '/^SLOT_DEADLINE=/{print $2; exit}' "$CLUB_RUN/slot.env" 2>/dev/null || echo 0)"
+                _rem=$(( _dl - $(club_epoch) ))
+                [ "$_rem" -lt 0 ] && _rem=0
+                printf "\n"
+                say_warn "MODO PRUEBA A/B ACTIVO — auto-reboot en ${_rem}s" "Ejecuta: club slot commit"
+            fi
+        fi
+        ;;
+    diag)
+        shift 1
+        _show_diag "$@"
+        ;;
+    top)
+        shift 1
+        if command -v club-diag >/dev/null 2>&1; then
+            CLUB_DIAG_CONF="${CLUB_DIAG_CONF:-$CLUB_ETC/local/diag.conf}" club-diag --top "$@"
+        else
+            say_err "club-diag no está instalado" "compila/instala desde library/develop/club-diag"
+            exit 1
+        fi
+        ;;
+    report)
+        shift 1
+        if command -v club-diag >/dev/null 2>&1; then
+            club-diag --report "${1:-24}"
+        else
+            say_err "club-diag no está instalado"
+            exit 1
+        fi
+        ;;
+    metrics)
+        if [ "$_tgt" = "now" ]; then
+            club_metrics_sample && say_ok "Muestra registrada" "$(club_log_dir)/metrics.log"
+        else
+            _mf="$CLUB_LOG/metrics.log"
+            [ -f "$_mf" ] || _mf="$CLUB_RUN/log/metrics.log"
+            if [ -f "$_mf" ]; then
+                tail -n "${_tgt:-15}" "$_mf"
+            else
+                say_warn "Sin fichero metrics.log aún" "ejecuta: club metrics now"
+            fi
+        fi
+        ;;
+    errors)
+        _show_errors "$_tgt"
+        ;;
+    project)
+        shift 1
+        if [ -x "$CLUB_ETC/project.sh" ]; then
+            "$CLUB_ETC/project.sh" "$@"
+        else
+            say_err "No encontrado" "$CLUB_ETC/project.sh"
+            exit 1
+        fi
+        ;;
+    backup)
+        shift 1
+        if [ ! -x "$CLUB_ETC/tasks/backup.sh" ]; then
+            say_err "No encontrado" "$CLUB_ETC/tasks/backup.sh"
+            exit 1
+        fi
+        _bsub="${1:-status}"
+        case "$_bsub" in
+            status)
+                "$CLUB_ETC/tasks/backup.sh" status
+                ;;
+            run|start)
+                "$CLUB_ETC/tasks/backup.sh" start
+                ;;
+            snap|sync|purge)
+                shift 1
+                "$CLUB_ETC/tasks/backup.sh" start "$_bsub" "$@"
+                ;;
+            *)
+                printf "Uso: club backup [status|run|snap|sync [destino]|purge [destino]]\n" >&2
+                exit 1
+                ;;
+        esac
+        ;;
+    slot)
+        shift 1
+        if [ -x "$CLUB_ETC/slot.sh" ]; then
+            "$CLUB_ETC/slot.sh" "$@"
+        else
+            say_err "No encontrado" "$CLUB_ETC/slot.sh"
+            exit 1
+        fi
+        ;;
+    start|stop|restart|build)
+        [ -n "$_tgt" ] || { usage; exit 1; }
+        _u="$(_find_unit "$_tgt")" || { say_err "No encontrado" "$_tgt"; exit 1; }
+        shift 2
+        "$_u" "$_cmd" "$@"
+        ;;
+    poweroff) kill -USR2 1 ;;
+    reboot)   kill -INT  1 ;;
+    halt)     kill -USR1 1 ;;
+    -h|--help) usage ;;
+    *) usage; exit 1 ;;
+esac

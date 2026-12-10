@@ -1,0 +1,50 @@
+# /etc/profile — entorno base de login (POSIX /bin/sh & bash)
+
+export PATH="/usr/local/bin:/usr/bin:/usr/local/sbin:/usr/sbin"
+[ -d /opt/docker ] && export PATH="$PATH:/opt/docker"
+
+# Locale: usa es_ES.UTF-8 si ya está compilado; si no, C.UTF-8 (evita avisos en bootstrap)
+if [ -z "${LANG:-}" ]; then
+    if locale -a 2>/dev/null | grep -qi '^es_ES\.utf-\?8$'; then
+        export LANG="es_ES.UTF-8"
+    else
+        export LANG="C.UTF-8"
+    fi
+fi
+
+# Certificados TLS (curl, git, python, cargo...)
+if [ -f /etc/ssl/certs/ca-certificates.crt ]; then
+    export SSL_CERT_FILE="/etc/ssl/certs/ca-certificates.crt"
+fi
+
+# Editor y paginador
+if command -v vim >/dev/null 2>&1; then
+    export EDITOR="vim"
+    export VISUAL="vim"
+elif command -v vi >/dev/null 2>&1; then
+    export EDITOR="vi"
+    export VISUAL="vi"
+fi
+command -v less >/dev/null 2>&1 && export PAGER="less -R"
+
+export HISTSIZE=2000
+export HISTCONTROL=ignoredups
+
+# Prompt limpio en sesiones interactivas
+case "$-" in
+    *i*)
+        if [ -n "${BASH_VERSION:-}" ]; then
+            PS1='\u@\h:\w\$ '
+        else
+            PS1='$(id -un)@$(hostname 2>/dev/null || echo club):$PWD\$ '
+        fi
+        ;;
+esac
+
+# Extensiones locales en /etc/profile.d/
+if [ -d /etc/profile.d ]; then
+    for _pf in /etc/profile.d/*.sh; do
+        [ -r "$_pf" ] && . "$_pf"
+    done
+    unset _pf
+fi

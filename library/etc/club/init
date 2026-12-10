@@ -1,0 +1,143 @@
+#!/bin/sh
+# /etc/club/init - PID 1 minimalista y sólido para codeclub (server & desktop)
+# Uso desde kernel: init=/etc/club/init   (o symlink /sbin/init -> /etc/club/init)
+
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin"
+umask 022
+
+export CLUB_ETC="${CLUB_ETC:-/etc/club}"
+export CLUB_RUN="${CLUB_RUN:-/run/club}"
+export CLUB_VAR="${CLUB_VAR:-/var/club}"
+export CLUB_LOG="${CLUB_LOG:-/var/log/club}"
+export CLUB_BOOT_LOG="$CLUB_RUN/log/boot.log"
+
+. "$CLUB_ETC/lib.sh"
+club_load_conf
+
+# Selector A/B temprano (PID 1): pivota si existe slot.try o slot.default en el boot slot
+if [ -r "$CLUB_ETC/slot.sh" ]; then
+    CLUB_SLOT_SOURCED=1
+    . "$CLUB_ETC/slot.sh"
+    CLUB_SLOT_SOURCED=0
+    club_slot_boot_check
+fi
+
+# En modo prueba A/B nunca bloquear la consola en rescate (permite SSH o auto-reboot)
+[ "${CLUB_SLOT_TRY:-0}" = "1" ] && CLUB_RESCUE_ON_FAIL=0
+
+_SHUTTING_DOWN=0
+_DEGRADED=0
+
+_rescue_shell() {
+    say_err "Fallo crítico en $1" "Abriendo shell de rescate (salir para continuar)"
+    /bin/sh </dev/console >/dev/console 2>&1 || /bin/sh
+}
+
+_club_shutdown() {
+    _action="${1:-poweroff}"
+    [ "$_SHUTTING_DOWN" -eq 1 ] && return 0
+    _SHUTTING_DOWN=1
+
+    mkdir -p "$CLUB_RUN" 2>/dev/null
+    echo "shutting_down:$_action" > "$CLUB_RUN/boot.state" 2>/dev/null
+
+    say "Apagado ordenado ($_action)" "🔌" "recorriendo boot/ en orden inverso"
+
+    # Recopilar etapas en orden inverso sin arrays (POSIX puro)
+    _rev=""
+    for _s in "$CLUB_ETC"/boot/[0-9][0-9]_*.sh; do
+        [ -x "$_s" ] || continue
+        _rev="$_s $_rev"
+    done
+
+    for _s in $_rev; do
+        _name="$(basename "$_s" .sh)"
+        say "stop $_name" "🛑"
+        "$_s" stop || say_warn "stop $_name devolvió error" "continuando..."
+    done
+
+    club_persist_sync
+    say "Sincronizando discos..." "💾"
+    sync
+    if [ -n "${CLUB_SLOT_BOOT_MNT:-}" ] && mountpoint -q "$CLUB_SLOT_BOOT_MNT" 2>/dev/null; then
+        mount -o remount,ro "$CLUB_SLOT_BOOT_MNT" 2>/dev/null || true
+        umount "$CLUB_SLOT_BOOT_MNT" 2>/dev/null || true
+    fi
+    mount -o remount,ro / 2>/dev/null || true
+    sync
+
+    case "$_action" in
+        reboot)   reboot -f   2>/dev/null || busybox reboot -f   ;;
+        halt)     halt -f     2>/dev/null || busybox halt -f     ;;
+        poweroff) poweroff -f 2>/dev/null || busybox poweroff -f ;;
+    esac
+
+    # Si no se ejecutó como PID 1 (test local), salir limpio
+    exit 0
+}
+
+# Señales de control de PID 1:
+#   USR2 -> poweroff | INT/TERM -> reboot (incluye Ctrl+Alt+Del) | USR1 -> halt
+trap '_club_shutdown poweroff' USR2
+trap '_club_shutdown reboot'   INT TERM
+trap '_club_shutdown halt'     USR1
+
+
+
+for _s in "$CLUB_ETC"/boot/[0-9][0-9]_*.sh; do
+    [ -x "$_s" ] || continue
+    _name="$(basename "$_s" .sh)"
+    _t0="$(club_epoch)"
+    say "$_name" "⏳" "start"
+
+    if "$_s" start; then
+        _t1="$(club_epoch)"
+        _dt=$((_t1 - _t0))
+        [ "$_dt" -lt 0 ] && _dt=0
+        club_stage_set "$_name" "ok" "${_dt}s"
+        say_ok "$_name" "${_dt}s"
+    else
+        _rc=$?
+        _t1="$(club_epoch)"
+        _dt=$((_t1 - _t0))
+        [ "$_dt" -lt 0 ] && _dt=0
+        _DEGRADED=1
+        club_stage_set "$_name" "fail" "rc=$_rc (${_dt}s)"
+        say_warn "$_name falló (exit $_rc)"
+        club_error_report "boot" "$_name" "etapa falló con exit=$_rc tras ${_dt}s" "$CLUB_BOOT_LOG"
+        case "$_name" in
+            00_sys|20_data)
+                [ "${CLUB_RESCUE_ON_FAIL:-1}" = "1" ] && _rescue_shell "$_name"
+                ;;
+        esac
+    fi
+
+    # En cuanto 00_sys monta /run, habilitar boot.log, estado inicial y dead-man's switch A/B
+    if [ "$_name" = "00_sys" ]; then
+        mkdir -p "$CLUB_RUN/log" "$CLUB_RUN/boot" 2>/dev/null || true
+        echo "booting" > "$CLUB_RUN/boot.state" 2>/dev/null || true
+        if command -v club_slot_post_mount >/dev/null 2>&1; then
+            club_slot_post_mount
+        fi
+    fi
+done
+
+mkdir -p "$CLUB_RUN" 2>/dev/null
+if [ "$_DEGRADED" -eq 1 ]; then
+    echo "degraded" > "$CLUB_RUN/boot.state" 2>/dev/null
+    say_warn "Sistema listo (degradado)" "$CLUB_HOSTNAME ($CLUB_ROLE) — revisa: club status / club errors"
+else
+    echo "running" > "$CLUB_RUN/boot.state" 2>/dev/null
+    say_ok "Sistema listo" "$CLUB_HOSTNAME ($CLUB_ROLE)"
+fi
+
+# Refresca diagnóstico post-arranque (red, hora, mounts, módulos) y registra muestra base
+club_diag_refresh || true
+club_metrics_sample || true
+club_persist_sync
+
+# Bucle reaper de PID 1 (0% CPU, despierta al instante ante señales)
+while true; do
+    sleep 5 &
+    wait $! 2>/dev/null
+done

@@ -1,13 +1,23 @@
 library/*
 !library/conf
+!library/etc/
+!library/kernel/
+!library/script/
+!library/develop/
+library/develop/*
+!library/develop/club-diag/
 desktop/develop
 clock/
 desktop/mount
+desktop/rootfs
 desktop/*.img
 server/mount
+server/rootfs
 server/etc
 server/*.img
-
+server/IDEAS.md
+server/AB_UPGRADE.md
+server/upagrade_*
 
 pi/out/*
 pi/tmp/*

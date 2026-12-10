@@ -1,0 +1,22 @@
+# /etc/club/local/backup.targets - Destinos de replicación ZFS para tasks/backup.sh
+# Copia este ejemplo a /etc/club/local/backup.targets y ajusta tus destinos.
+#
+# Formato (campos separados por espacios o tabuladores; líneas vacías y # se ignoran):
+#   nombre      tipo    destino                          keep_dias   opciones
+#
+# Campos:
+#   nombre     Identificador corto [a-z0-9_-] (usado en bookmarks, estado y reportes)
+#   tipo       local | ssh
+#   destino    local -> <pool>/<dataset_contenedor>
+#              ssh   -> <usuario>@<host>:<pool>/<dataset_contenedor>
+#   keep_dias  Días de retención de snapshots en ese destino (siempre conserva >=1)
+#   opciones   Lista separada por comas (o '-' si no hay opciones):
+#                import=<pool>   (local) importa el pool antes de sync y lo exporta al terminar
+#                port=<num>      (ssh) puerto SSH (defecto 22)
+#                key=<ruta>      (ssh) clave privada SSH específica
+#                compress=<1|0>  envío ZFS comprimido -c (defecto 1; útil en WAN y pools comprimidos)
+#
+# Ejemplos:
+# local-disk  local   backupclub/backups               7           import=backupclub
+# eu-west     ssh     backup@eu.example.net:tank/bkp   14          port=22,compress=1
+# us-east     ssh     backup@us.example.net:tank/bkp   30          port=2222,key=/root/.ssh/id_backup,compress=1

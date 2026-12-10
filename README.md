@@ -43,7 +43,7 @@ An attempt to build **just enough operating system** to support modest desktop, 
 
 ### PR-200: The Joke Hits the Bare Metal
 
-**PR-200** is a native service orchestrator fully defined and implemented by five lines of POSIX shell:
+**Procedure Nº 200** is a native service orchestrator fully defined and implemented by five lines of POSIX shell:
 
 <p align="center">
   <img src="library/media/pr200.jpg" alt="PR-200 five-line orchestrator" width="760" />

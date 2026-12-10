@@ -71,9 +71,6 @@ Aligning the whole stack from kernel to init unlocks a few shameless *"cheap sho
 - Dense crash context embedded straight into `/var/club/error/*.report` (`--compact`)
 - Historical `min / avg / p95 / max` reports from flat `logfmt` metrics (`--report`)
 
-<p align="center">
-  <img src="library/media/club-term-20261210-200935.png" alt="club-diag live report and KPIs" width="760" />
-</p>
 
 
 ---
@@ -88,9 +85,11 @@ What began as a whim to stylize boot screens quietly grew into an application wi
 - **Zero Xorg required:** an ideal starting point for lightweight, custom graphical interfaces on embedded systems, with natural synergy alongside **`club-pi`** home automation (custom dashboards and touchscreens on Raspberry Pi directly over framebuffer)
 
 <p align="center">
+  <img src="library/media/club-term-20261210-200935.png" alt="club-diag live report and KPIs" width="760" />
+</p>
+
+<p align="center">
   <img src="library/media/club-term-20261210-200757.png" alt="club-term running on framebuffer" width="760" />
-  <br />
-  <em>No, I didn't forget typing particle effects.</em>
 </p>
 
 > *No, I didn't forget typing particle effects.*

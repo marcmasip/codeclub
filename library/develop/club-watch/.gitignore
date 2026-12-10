@@ -1,0 +1,3 @@
+club-watch
+*.o
+src/*.o

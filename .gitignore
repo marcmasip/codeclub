@@ -7,6 +7,8 @@ library/*
 !library/develop/
 library/develop/*
 !library/develop/club-diag/
+!library/develop/club-term/
+!library/develop/club-watch/
 desktop/develop
 clock/
 desktop/mount

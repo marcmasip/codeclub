@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>club-term · Atlas Baker (HTML5 → C Header)</title>
+<style>
+  :root {
+    --bg: #0b0e17; --panel: #131826; --border: #2b3654;
+    --fg: #e2e8f0; --muted: #94a3b8; --accent: #38d9ff; --ok: #2ee56e;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 20px; background: var(--bg); color: var(--fg);
+    font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  h1 { margin: 0 0 8px; font-size: 18px; color: var(--accent); }
+  p { margin: 0 0 14px; color: var(--muted); }
+  .grid { display: grid; grid-template-columns: 360px 1fr; gap: 16px; align-items: start; }
+  .card {
+    background: var(--panel); border: 2px solid var(--border);
+    padding: 14px; border-radius: 4px;
+  }
+  label { display: block; margin: 10px 0 4px; color: var(--accent); font-size: 12px; }
+  textarea, input, select {
+    width: 100%; background: #080a10; color: var(--fg);
+    border: 1px solid var(--border); padding: 8px; font: inherit;
+  }
+  textarea { min-height: 110px; resize: vertical; }
+  .row { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  button {
+    background: #1d2740; color: var(--fg); border: 2px solid var(--accent);
+    padding: 8px 12px; font: inherit; cursor: pointer; font-weight: bold;
+  }
+  button:hover { background: var(--accent); color: #080a10; }
+  button.ok { border-color: var(--ok); }
+  button.ok:hover { background: var(--ok); }
+  #preview {
+    display: flex; flex-wrap: wrap; gap: 10px; padding: 10px;
+    background: #080a10; border: 1px solid var(--border);
+  }
+  .tile {
+    display: flex; flex-direction: column; align-items: center; gap: 4px;
+    padding: 6px; background: #101522; border: 1px solid #242e47;
+  }
+  .tile canvas {
+    width: 48px; height: 48px; image-rendering: pixelated;
+    background: repeating-conic-gradient(#1b2234 0% 25%, #121724 0% 50%) 50% / 12px 12px;
+  }
+  .tile span { font-size: 11px; color: var(--muted); }
+  pre {
+    margin: 12px 0 0; max-height: 260px; overflow: auto;
+    background: #080a10; border: 1px solid var(--border); padding: 10px; font-size: 11px;
+  }
+</style>
+</head>
+<body>
+  <h1>club-term · HTML5 Sprite &amp; Emoji Atlas Baker</h1>
+  <p>Renderiza emojis a color (o glifos) con el motor nativo del navegador sobre &lt;canvas&gt; 16×16 y exporta un <code>src/emoji_atlas.h</code> listo para compilar inline en C.</p>
+
+  <div class="grid">
+    <div class="card">
+      <label for="emojis">Lista de emojis (separados o juntos, sin ZWJ complejos)</label>
+      <textarea id="emojis">🔥 🚀 ⚡ ❤️ ⭐ ✅ ❌ ⚠️ 🐧 🟢 🟡 🔴 🖥️ 💻 📁 🔧 🌡️ 🎮 💀 🎉 📡 🔒 🔋 🛠️ 📦 🐳 🌐 📊</textarea>
+
+      <label for="fontPx">Tamaño de render en canvas 16×16 (px)</label>
+      <input id="fontPx" type="number" value="14" min="8" max="20">
+
+      <label for="alphaCut">Umbral alpha (pixel-art nítido: 0 = suave, 96 = duro)</label>
+      <input id="alphaCut" type="number" value="48" min="0" max="250">
+
+      <label for="yOff">Ajuste vertical Y (px)</label>
+      <input id="yOff" type="number" value="1" min="-6" max="6">
+
+      <div class="row">
+        <button id="btnBake">Renderizar</button>
+        <button id="btnDownload" class="ok">Descargar emoji_atlas.h</button>
+        <button id="btnCopy">Copiar C</button>
+      </div>
+      <p id="stats" style="margin-top:10px;"></p>
+    </div>
+
+    <div class="card">
+      <label>Vista previa pixel-art (zoom 3×)</label>
+      <div id="preview"></div>
+      <label>Cabecera C generada (muestra)</label>
+      <pre id="codeOut"></pre>
+    </div>
+  </div>
+
+<script>
+const W = 16, H = 16;
+let lastHeader = "";
+
+function extractBaseCodepoints(str) {
+  const seen = new Set();
+  const list = [];
+  for (const ch of Array.from(str)) {
+    const cp = ch.codePointAt(0);
+    // Skip whitespace, variation selectors (FE0E/FE0F), ZWJ (200D)
+    if (!cp || cp <= 0x20 || cp === 0xFE0F || cp === 0xFE0E || cp === 0x200D) continue;
+    if (!seen.has(cp)) {
+      seen.add(cp);
+      list.push(cp);
+    }
+  }
+  list.sort((a, b) => a - b);
+  return list;
+}
+
+function bake() {
+  const cps = extractBaseCodepoints(document.getElementById("emojis").value);
+  const fontPx = parseInt(document.getElementById("fontPx").value, 10) || 14;
+  const alphaCut = parseInt(document.getElementById("alphaCut").value, 10) || 0;
+  const yOff = parseInt(document.getElementById("yOff").value, 10) || 0;
+
+  const preview = document.getElementById("preview");
+  preview.innerHTML = "";
+
+  const entries = [];
+
+  for (const cp of cps) {
+    const c = document.createElement("canvas");
+    c.width = W;
+    c.height = H;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    ctx.clearRect(0, 0, W, H);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = `${fontPx}px "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji", "Twemoji Mozilla", sans-serif`;
+    // Append FE0F to prefer color emoji presentation
+    const glyph = String.fromCodePoint(cp) + "\uFE0F";
+    ctx.fillText(glyph, W / 2, H / 2 + yOff);
+
+    const img = ctx.getImageData(0, 0, W, H);
+    const px = new Uint32Array(W * H);
+    for (let i = 0; i < W * H; i++) {
+      const r = img.data[i * 4 + 0];
+      const g = img.data[i * 4 + 1];
+      const b = img.data[i * 4 + 2];
+      let a = img.data[i * 4 + 3];
+      if (alphaCut > 0) a = a >= alphaCut ? 255 : 0;
+      img.data[i * 4 + 3] = a;
+      px[i] = ((a << 24) | (r << 16) | (g << 8) | b) >>> 0;
+    }
+    ctx.putImageData(img, 0, 0);
+    entries.push({ cp, px });
+
+    const tile = document.createElement("div");
+    tile.className = "tile";
+    tile.appendChild(c);
+    const lbl = document.createElement("span");
+    lbl.textContent = "U+" + cp.toString(16).toUpperCase();
+    tile.appendChild(lbl);
+    preview.appendChild(tile);
+  }
+
+  const lines = [];
+  lines.push("/* Generated by tools/bake_atlas.html — 16x16 Color Emoji Atlas (0xAARRGGBB) */");
+  lines.push("#ifndef CLUB_EMOJI_ATLAS_H");
+  lines.push("#define CLUB_EMOJI_ATLAS_H");
+  lines.push("");
+  lines.push("#include <stdint.h>");
+  lines.push("");
+  lines.push("#define EMOJI_W 16");
+  lines.push("#define EMOJI_H 16");
+  lines.push("");
+  lines.push("typedef struct {");
+  lines.push("    uint32_t cp;");
+  lines.push("    uint32_t px[EMOJI_W * EMOJI_H];");
+  lines.push("} emoji_glyph_t;");
+  lines.push("");
+  lines.push(`static const emoji_glyph_t g_emoji_atlas[${entries.length}] = {`);
+  for (const e of entries) {
+    lines.push(`    { 0x${e.cp.toString(16).toUpperCase()}u, {`);
+    for (let y = 0; y < H; y++) {
+      const row = [];
+      for (let x = 0; x < W; x++) {
+        row.push("0x" + e.px[y * W + x].toString(16).toUpperCase().padStart(8, "0") + "u");
+      }
+      lines.push("        " + row.join(",") + ",");
+    }
+    lines.push("    }},");
+  }
+  lines.push("};");
+  lines.push("");
+  lines.push(`#define EMOJI_ATLAS_COUNT ${entries.length}`);
+  lines.push("");
+  lines.push("static inline const uint32_t *emoji_atlas_find(uint32_t cp) {");
+  lines.push("    int lo = 0, hi = EMOJI_ATLAS_COUNT - 1;");
+  lines.push("    while (lo <= hi) {");
+  lines.push("        int mid = (lo + hi) >> 1;");
+  lines.push("        uint32_t mcp = g_emoji_atlas[mid].cp;");
+  lines.push("        if (mcp == cp) return g_emoji_atlas[mid].px;");
+  lines.push("        if (mcp < cp) lo = mid + 1; else hi = mid - 1;");
+  lines.push("    }");
+  lines.push("    return (const uint32_t *)0;");
+  lines.push("}");
+  lines.push("");
+  lines.push("#endif /* CLUB_EMOJI_ATLAS_H */");
+
+  lastHeader = lines.join("\n") + "\n";
+  const bytes = entries.length * W * H * 4;
+  document.getElementById("stats").textContent =
+    `${entries.length} emojis · ${(bytes / 1024).toFixed(1)} KB en binario`;
+  document.getElementById("codeOut").textContent =
+    lines.slice(0, 36).join("\n") + "\n... (" + lines.length + " líneas totales)";
+}
+
+document.getElementById("btnBake").onclick = bake;
+document.getElementById("btnDownload").onclick = () => {
+  const blob = new Blob([lastHeader], { type: "text/plain" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "emoji_atlas.h";
+  a.click();
+};
+document.getElementById("btnCopy").onclick = async () => {
+  await navigator.clipboard.writeText(lastHeader);
+  document.getElementById("stats").textContent += " · ¡Copiado!";
+};
+
+bake();
+</script>
+</body>
+</html>

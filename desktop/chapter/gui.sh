@@ -128,6 +128,12 @@ ins_xterm() {
     cp -v *.desktop /usr/share/applications/
 }
 
+ins_club_xterm() {
+    at_desc "Lightweight GPU-accelerated X11 terminal (EGL/GLES3, baked .catlas, shared VRAM daemon)"
+    at_local club-xterm 0.2.0 &&
+    o && make clean && cf_mode="make" && mo PREFIX=/usr && mi PREFIX=/usr
+}
+
 ins_thunar() {
     at https://archive.xfce.org/src/xfce/thunar/4.20/thunar-4.20.8.tar.bz2 &&
     oa --sysconfdir=/etc --localstatedir=/var --disable-static

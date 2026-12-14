@@ -277,8 +277,21 @@ static void cb_input(void *ud, const uint8_t *bytes, size_t len) {
     /* Modal diagnostic panel captures input while open */
     if (panel_is_open(app->panel)) {
         bool want_refresh = false;
+        int want_temp_cycle = 0;
         uint64_t now = monotonic_ms();
-        panel_handle_input(app->panel, bytes, len, now, &want_refresh);
+        panel_handle_input(app->panel, bytes, len, now, &want_refresh, &want_temp_cycle);
+        if (want_temp_cycle != 0) {
+            diag_feed_cycle_temp(&app->diag, want_temp_cycle);
+            const char *src = "n/a";
+            bool manual = false;
+            double tc = diag_active_temp(&app->diag, &src, &manual);
+            char msg[64];
+            if (tc > -99.0)
+                snprintf(msg, sizeof(msg), "%s %.1fC (%s)", src, tc, manual ? "MANUAL" : "AUTO");
+            else
+                snprintf(msg, sizeof(msg), "%s (%s)", src, manual ? "MANUAL" : "AUTO");
+            fx_push_toast(app->fx, 0x1F321u, manual ? COL_GOLD : COL_ACCENT, "TEMP SENSOR", msg, now);
+        }
         if (want_refresh) {
             diag_feed_force_refresh(now);
             fx_push_toast(app->fx, 0x1FA7Au, COL_ACCENT, "DIAG REFRESH", "Actualizando club-diag...", now);
@@ -661,19 +674,63 @@ int main(int argc, char **argv) {
             diag_feed_poll(&app.diag, monotonic_ms());
         }
 
-        int base_cpu = app.diag.cpu_pct > 5 ? app.diag.cpu_pct : 18;
-        int base_tmp = (app.diag.temp_max_c > -99.0) ? (int)app.diag.temp_max_c : 45;
+        int base_cpu = app.diag.cpu_pct > 5 ? app.diag.cpu_pct : 28;
+        double atemp = diag_active_temp(&app.diag, NULL, NULL);
+        int base_tmp = (atemp > -99.0) ? (int)atemp : 45;
+        int base_io  = app.diag.io_util_pct > 5 ? app.diag.io_util_pct : 34;
         static const int wave[32] = {
             -6,-4,-2,0,4,10,18,24,16,8,3,-2,-5,-3,2,9,15,28,34,22,12,5,0,-4,-2,4,11,16,10,4,1,0
         };
         for (int i = 0; i < DIAG_HIST_LEN; i++) {
             int c = base_cpu + wave[i]; if (c < 2) c = 2; if (c > 98) c = 98;
             int t = base_tmp + wave[i] / 3; if (t < 20) t = 20; if (t > 95) t = 95;
+            int io = base_io + wave[(i + 11) % 32]; if (io < 2) io = 2; if (io > 96) io = 96;
             app.diag.hist_cpu[i] = (uint8_t)c;
             app.diag.hist_tmp[i] = (uint8_t)t;
+            app.diag.hist_io[i]  = (uint8_t)io;
         }
-        app.diag.hist_head = 0;
-        app.diag.hist_count = DIAG_HIST_LEN;
+        app.diag.cpu_pct       = 42;
+        app.diag.cpu_1m_pct    = 29;
+        app.diag.io_util_pct   = 64;
+        app.diag.io_1m_pct     = 38;
+        app.diag.io_read_kbps  = 14800.0;
+        app.diag.io_write_kbps = 6200.0;
+        app.diag.io_1m_kbps    = 9400.0;
+        app.diag.agg_live_pct  = 74;
+        app.diag.agg_1m_pct    = 45;
+        app.diag.led_io        = LED_WARN;
+        app.diag.hist_head     = 0;
+        app.diag.hist_count    = DIAG_HIST_LEN;
+
+        /* Populate illustrative PR-200 projects for offline demo screenshot if none on dev host */
+        if (app.diag.proj_count == 0) {
+            app.diag.proj_count = 4;
+            app.diag.proj_up = 3;
+            app.diag.proj_fail = 0;
+            snprintf(app.diag.projs[0].name, sizeof(app.diag.projs[0].name), "vhosts/traefik");
+            snprintf(app.diag.projs[0].state, sizeof(app.diag.projs[0].state), "up");
+            app.diag.projs[0].containers = 1; app.diag.projs[0].cpu_live_pct = 3.2; app.diag.projs[0].cpu_1m_pct = 2.8;
+            app.diag.projs[0].io_live_kbps = 180.0; app.diag.projs[0].io_1m_kbps = 120.0;
+            app.diag.projs[0].mem_mb = 94; app.diag.projs[0].disk_used_mb = 420; app.diag.projs[0].disk_used_pct = 4;
+
+            snprintf(app.diag.projs[1].name, sizeof(app.diag.projs[1].name), "clubapi");
+            snprintf(app.diag.projs[1].state, sizeof(app.diag.projs[1].state), "up");
+            app.diag.projs[1].containers = 3; app.diag.projs[1].cpu_live_pct = 24.5; app.diag.projs[1].cpu_1m_pct = 16.2;
+            app.diag.projs[1].io_live_kbps = 12800.0; app.diag.projs[1].io_1m_kbps = 5400.0;
+            app.diag.projs[1].mem_mb = 1240; app.diag.projs[1].disk_used_mb = 18432; app.diag.projs[1].disk_used_pct = 22;
+
+            snprintf(app.diag.projs[2].name, sizeof(app.diag.projs[2].name), "media");
+            snprintf(app.diag.projs[2].state, sizeof(app.diag.projs[2].state), "up");
+            app.diag.projs[2].containers = 2; app.diag.projs[2].cpu_live_pct = 11.8; app.diag.projs[2].cpu_1m_pct = 8.4;
+            app.diag.projs[2].io_live_kbps = 6400.0; app.diag.projs[2].io_1m_kbps = 3100.0;
+            app.diag.projs[2].mem_mb = 680; app.diag.projs[2].disk_used_mb = 124928; app.diag.projs[2].disk_used_pct = 61;
+
+            snprintf(app.diag.projs[3].name, sizeof(app.diag.projs[3].name), "staging");
+            snprintf(app.diag.projs[3].state, sizeof(app.diag.projs[3].state), "stopped");
+            app.diag.projs[3].containers = 0; app.diag.projs[3].cpu_live_pct = 0.0; app.diag.projs[3].cpu_1m_pct = 0.0;
+            app.diag.projs[3].io_live_kbps = 0.0; app.diag.projs[3].io_1m_kbps = 0.0;
+            app.diag.projs[3].mem_mb = 0; app.diag.projs[3].disk_used_mb = 3072; app.diag.projs[3].disk_used_pct = 6;
+        }
 
         rect_t in = hud_term_inner_rect(app.surf.w, app.surf.h, app.hud_mode);
         app.vt = vt_create(in.w / CELL_W, in.h / CELL_H, 200);

@@ -9,7 +9,7 @@
 
 #define PANEL_MAX_STAGES   14
 #define PANEL_MAX_SVCS     14
-#define PANEL_MAX_PROJS    10
+#define PANEL_MAX_PROJS    12
 #define PANEL_MAX_REPORTS  8
 
 typedef struct {
@@ -41,11 +41,13 @@ typedef struct {
 struct panel_state {
     bool     open;
     int      tab;              /* 0=HW&SYS, 1=PR-200, 2=ERR&LOG */
+    int      proj_scroll;      /* vertical scroll offset in PR-200 projects table */
     uint64_t last_refresh_ms;
 
     char     boot_state[24];
     char     uptime_str[32];
     char     loadavg_str[32];
+    char     backup_summary[64];
 
     club_stage_t  stages[PANEL_MAX_STAGES];
     int           n_stages;
@@ -102,6 +104,26 @@ static int cmp_report_desc(const void *a, const void *b) {
     return strcmp(((const club_report_t *)b)->fname, ((const club_report_t *)a)->fname);
 }
 
+static void fmt_rate_short(double kbps, char *buf, size_t sz) {
+    if (kbps >= 1024.0 * 1024.0)
+        snprintf(buf, sz, "%.1fG", kbps / (1024.0 * 1024.0));
+    else if (kbps >= 1024.0)
+        snprintf(buf, sz, "%.1fM", kbps / 1024.0);
+    else if (kbps >= 10.0)
+        snprintf(buf, sz, "%.0fK", kbps);
+    else if (kbps > 0.05)
+        snprintf(buf, sz, "%.1fK", kbps);
+    else
+        snprintf(buf, sz, "0K");
+}
+
+static void fmt_mb_short(long mb, char *buf, size_t sz) {
+    if (mb < 0) { snprintf(buf, sz, "n/a"); return; }
+    if (mb >= 10240) snprintf(buf, sz, "%.1fG", (double)mb / 1024.0);
+    else if (mb >= 1024) snprintf(buf, sz, "%.2fG", (double)mb / 1024.0);
+    else snprintf(buf, sz, "%ldM", mb);
+}
+
 static void read_uptime_and_load(panel_state_t *p) {
     char buf[128];
     if (read_first_line("/proc/uptime", buf, sizeof(buf))) {
@@ -125,6 +147,39 @@ static void read_uptime_and_load(panel_state_t *p) {
         }
     } else {
         snprintf(p->loadavg_str, sizeof(p->loadavg_str), "n/a");
+    }
+}
+
+static void read_backup_state(panel_state_t *p) {
+    p->backup_summary[0] = '\0';
+    FILE *f = fopen("/var/club/backup.state", "r");
+    if (!f) return;
+    char line[160];
+    int ok = 0, fail = 0;
+    char last_dt[24] = "";
+    while (fgets(line, sizeof(line), f)) {
+        trim_nl(line);
+        if (!line[0]) continue;
+        char *b1 = strchr(line, '|');
+        if (!b1) continue;
+        char *st = b1 + 1;
+        char *b2 = strchr(st, '|');
+        if (b2) *b2 = '\0';
+        if (strcmp(st, "ok") == 0) ok++;
+        else fail++;
+        if (b2) {
+            char *b3 = strchr(b2 + 1, '|');
+            if (b3) {
+                char *dt = b3 + 1;
+                char *b4 = strchr(dt, '|');
+                if (b4) *b4 = '\0';
+                copy_str(last_dt, sizeof(last_dt), dt);
+            }
+        }
+    }
+    fclose(f);
+    if (ok + fail > 0) {
+        snprintf(p->backup_summary, sizeof(p->backup_summary), "BKP ok=%d fail=%d (%s)", ok, fail, last_dt);
     }
 }
 
@@ -173,6 +228,7 @@ void panel_refresh(panel_state_t *p, uint64_t now_ms) {
     p->last_refresh_ms = now_ms;
 
     read_uptime_and_load(p);
+    read_backup_state(p);
 
     if (!read_first_line("/run/club/boot.state", p->boot_state, sizeof(p->boot_state))) {
         snprintf(p->boot_state, sizeof(p->boot_state), "host");
@@ -237,7 +293,7 @@ void panel_refresh(panel_state_t *p, uint64_t now_ms) {
         if (p->n_svcs > 1) qsort(p->svcs, (size_t)p->n_svcs, sizeof(club_svc_t), cmp_svc);
     }
 
-    /* 3. Projects (/run/club/project .state) */
+    /* 3. Projects fallback (/run/club/project .state) */
     p->n_projs = 0;
     DIR *pdir = opendir("/run/club/project");
     if (pdir) {
@@ -312,15 +368,18 @@ void panel_poll(panel_state_t *p, uint64_t now_ms) {
 }
 
 bool panel_handle_input(panel_state_t *p, const uint8_t *bytes, size_t len,
-                        uint64_t now_ms, bool *want_diag_refresh) {
+                        uint64_t now_ms, bool *want_diag_refresh, int *want_temp_cycle) {
     if (!p || !p->open) return false;
     if (want_diag_refresh) *want_diag_refresh = false;
+    if (want_temp_cycle)   *want_temp_cycle = 0;
     if (!bytes || len == 0) return true;
 
-    /* Arrow keys: Left (\033[D) / Right (\033[C) switch tabs */
+    /* Arrow keys: Left/Right switch tabs; Up/Down scroll projects list in Tab 1 */
     if (len >= 3 && bytes[0] == 0x1B && bytes[1] == '[') {
         if (bytes[2] == 'C') { p->tab = (p->tab + 1) % 3; return true; }
         if (bytes[2] == 'D') { p->tab = (p->tab + 2) % 3; return true; }
+        if (bytes[2] == 'A' && p->tab == 1 && p->proj_scroll > 0) { p->proj_scroll--; return true; }
+        if (bytes[2] == 'B' && p->tab == 1) { p->proj_scroll++; return true; }
         return true;
     }
 
@@ -335,6 +394,10 @@ bool panel_handle_input(panel_state_t *p, const uint8_t *bytes, size_t len,
         p->tab = 1;
     } else if (c == '3') {
         p->tab = 2;
+    } else if (c == 't' || c == 'T' || c == ']') {
+        if (want_temp_cycle) *want_temp_cycle = 1;
+    } else if (c == '[') {
+        if (want_temp_cycle) *want_temp_cycle = -1;
     } else if (c == 'r' || c == 'R') {
         panel_refresh(p, now_ms);
         if (want_diag_refresh) *want_diag_refresh = true;
@@ -353,12 +416,19 @@ static uint32_t sev_col(led_state_t st) {
     }
 }
 
+static uint32_t pct_col(int pct) {
+    if (pct >= 82) return COL_FAIL;
+    if (pct >= 60) return COL_WARN;
+    return COL_OK;
+}
+
 static led_state_t state_str_to_led(const char *s) {
     if (!s || !s[0]) return LED_OFF;
     if (strcmp(s, "ok") == 0 || strcmp(s, "up") == 0 || strcmp(s, "running") == 0) return LED_OK;
     if (strcmp(s, "warn") == 0 || strcmp(s, "degraded") == 0 ||
         strcmp(s, "offline") == 0 || strcmp(s, "restarting") == 0 ||
-        strcmp(s, "stopping") == 0 || strcmp(s, "booting") == 0) return LED_WARN;
+        strcmp(s, "stopping") == 0 || strcmp(s, "booting") == 0 ||
+        strcmp(s, "idle") == 0) return LED_WARN;
     if (strcmp(s, "fail") == 0 || strcmp(s, "failed") == 0 || strcmp(s, "error") == 0) return LED_FAIL;
     return LED_OFF;
 }
@@ -393,16 +463,16 @@ static void draw_subcard(surface_t *s, rect_t r, uint32_t accent, uint32_t emoji
 static void draw_clipped(surface_t *s, int x, int y, int max_w, const char *txt, uint32_t fg, bool bold) {
     if (!txt || max_w < CELL_W) return;
     int max_c = max_w / CELL_W;
-    char buf[128];
+    char buf[160];
     if (max_c >= (int)sizeof(buf)) max_c = (int)sizeof(buf) - 1;
     snprintf(buf, sizeof(buf), "%.*s", max_c, txt);
     gfx_draw_text(s, x, y, buf, fg, 0, false, bold);
 }
 
-/* ── Tab 0: Hardware & System (club-diag --env) ───────────────────────────── */
+/* ── Tab 0: Hardware & System (with 32px AGG dial & Temp Sensor Selector) ─── */
 static void render_tab_hw(const panel_state_t *p, surface_t *s, rect_t area,
                           const diag_data_t *d, bool pulse) {
-    char buf[128];
+    char buf[160];
 
     /* Top summary strip */
     rect_t strip = { area.x, area.y, area.w, 30 };
@@ -436,7 +506,7 @@ static void render_tab_hw(const panel_state_t *p, surface_t *s, rect_t area,
     int y0 = area.y + 38;
     int rem_h = area.h - 38;
     int col_w = (area.w - gap) / 2;
-    int top_h = (rem_h - gap) * 47 / 100;
+    int top_h = (rem_h - gap) * 48 / 100;
     int bot_h = rem_h - gap - top_h;
 
     rect_t c_cpu  = { area.x, y0, col_w, top_h };
@@ -444,62 +514,90 @@ static void render_tab_hw(const panel_state_t *p, surface_t *s, rect_t area,
     rect_t c_mem  = { area.x, y0 + top_h + gap, col_w, bot_h };
     rect_t c_sub  = { area.x + col_w + gap, y0 + top_h + gap, area.w - col_w - gap, bot_h };
 
-    /* ── CPU Card ── */
-    draw_subcard(s, c_cpu, sev_col(d->led_cpu), 0x26A1u, "CPU & LOAD"); /* ⚡ */
+    /* ── CPU & I/O Aggregate Card ── */
+    draw_subcard(s, c_cpu, sev_col(d->led_cpu), 0x26A1u, "CPU & I/O AGGREGATE"); /* ⚡ */
     int x = c_cpu.x + 10, y = c_cpu.y + 28;
-    gfx_draw_led(s, x, y + 3, d->led_cpu, pulse);
-    int gw = c_cpu.w - 160;
-    if (gw < 60) gw = 60;
-    gfx_draw_gauge(s, x + 16, y + 2, gw, 12, d->cpu_pct, sev_col(d->led_cpu));
-    snprintf(buf, sizeof(buf), "%3d%% %dMHz", d->cpu_pct, d->cpu_freq_mhz);
-    gfx_draw_text(s, x + 22 + gw, y, buf, COL_TEXT, 0, false, true);
+    gfx_draw_needle_meter(s, x, y, 32, d->agg_live_pct, d->agg_1m_pct, "AGG", pct_col(d->agg_live_pct));
 
-    y += 22;
-    snprintf(buf, sizeof(buf), "Cores: %d/%d   Gov: %s",
+    int tx = x + 40;
+    int gw = c_cpu.w - 196;
+    if (gw < 52) gw = 52;
+    gfx_draw_gauge(s, tx, y + 2, gw, 12, d->cpu_pct, sev_col(d->led_cpu));
+    snprintf(buf, sizeof(buf), "%3d%% (1m:%d%%)", d->cpu_pct, d->cpu_1m_pct);
+    gfx_draw_text(s, tx + gw + 6, y, buf, COL_TEXT, 0, false, true);
+
+    char rb[16], wb[16];
+    fmt_rate_short(d->io_read_kbps, rb, sizeof(rb));
+    fmt_rate_short(d->io_write_kbps, wb, sizeof(wb));
+    snprintf(buf, sizeof(buf), "I/O:%2d%%(1m:%d%%) R:%s W:%s", d->io_util_pct, d->io_1m_pct, rb, wb);
+    draw_clipped(s, tx, y + 18, c_cpu.w - 54, buf, COL_ACCENT, false);
+
+    y += 38;
+    snprintf(buf, sizeof(buf), "Cores:%d/%d  %dMHz  Gov:%s",
              d->cpus_online, d->cpus_total > 0 ? d->cpus_total : d->cpus_online,
-             d->cpu_gov[0] ? d->cpu_gov : "n/a");
-    draw_clipped(s, x, y, c_cpu.w - 20, buf, COL_TEXT, false);
+             d->cpu_freq_mhz, d->cpu_gov[0] ? d->cpu_gov : "n/a");
+    draw_clipped(s, x, y, c_cpu.w - 20, buf, COL_MUTED, false);
 
     y += 18;
-    snprintf(buf, sizeof(buf), "Drv: %s   Throttle: %d",
-             d->cpu_driver[0] ? d->cpu_driver : "n/a", d->cpu_throttle);
-    draw_clipped(s, x, y, c_cpu.w - 20, buf, d->cpu_throttle > 0 ? COL_WARN : COL_MUTED, false);
-
-    y += 20;
-    int sp_h = c_cpu.y + c_cpu.h - y - 8;
-    if (sp_h >= 20) {
-        gfx_draw_sparkline(s, x, y, c_cpu.w - 20, sp_h, d->hist_cpu, d->hist_head, d->hist_count, sev_col(d->led_cpu));
-        gfx_draw_text(s, x + 5, y + 3, "CPU%", COL_MUTED, 0, false, false);
+    int sp_h = c_cpu.y + c_cpu.h - y - 6;
+    if (sp_h >= 18) {
+        int half_w = (c_cpu.w - 26) / 2;
+        gfx_draw_sparkline(s, x, y, half_w, sp_h, d->hist_cpu, d->hist_head, d->hist_count, sev_col(d->led_cpu));
+        gfx_draw_text(s, x + 4, y + 2, "CPU", COL_MUTED, 0, false, false);
+        gfx_draw_sparkline(s, x + half_w + 6, y, c_cpu.w - 20 - half_w - 6, sp_h,
+                           d->hist_io, d->hist_head, d->hist_count, sev_col(d->led_io));
+        gfx_draw_text(s, x + half_w + 10, y + 2, "I/O", COL_MUTED, 0, false, false);
     }
 
-    /* ── Thermal & Fans Card ── */
-    draw_subcard(s, c_thm, sev_col(d->led_tmp), 0x1F321u, "THERMAL & FANS"); /* 🌡️ */
+    /* ── Thermal & Fans Card (with Interactive Sensor Selector [T]) ── */
+    draw_subcard(s, c_thm, sev_col(d->led_tmp), 0x1F321u, "THERMAL & FANS  [T:SENSOR]"); /* 🌡️ */
     x = c_thm.x + 10; y = c_thm.y + 28;
+    const char *asrc = "n/a";
+    bool manual_temp = false;
+    double atemp = diag_active_temp(d, &asrc, &manual_temp);
+
     gfx_draw_led(s, x, y + 3, d->led_tmp, pulse);
-    int tmp_pct = (d->temp_max_c > -99.0) ? (int)d->temp_max_c : 0;
+    int tmp_pct = (atemp > -99.0) ? (int)atemp : 0;
     if (tmp_pct > 100) tmp_pct = 100;
     int tgw = c_thm.w - 130;
     if (tgw < 60) tgw = 60;
     gfx_draw_gauge(s, x + 16, y + 2, tgw, 12, tmp_pct, sev_col(d->led_tmp));
-    if (d->temp_max_c > -99.0) snprintf(buf, sizeof(buf), "%4.1f C", d->temp_max_c);
+    if (atemp > -99.0) snprintf(buf, sizeof(buf), "%4.1f C", atemp);
     else snprintf(buf, sizeof(buf), "  n/a");
     gfx_draw_text(s, x + 22 + tgw, y, buf, COL_TEXT, 0, false, true);
 
-    y += 22;
-    snprintf(buf, sizeof(buf), "Src: %s", d->temp_max_src[0] ? d->temp_max_src : "n/a");
-    draw_clipped(s, x, y, c_thm.w - 20, buf, COL_TEXT, false);
+    y += 19;
+    if (manual_temp) {
+        snprintf(buf, sizeof(buf), "[SEL %d/%d] %s",
+                 d->temp_sel_idx + 1, d->temp_sensor_count, asrc);
+    } else if (d->temp_sensor_count > 0) {
+        snprintf(buf, sizeof(buf), "[AUTO/%d] %s", d->temp_sensor_count, asrc);
+    } else {
+        snprintf(buf, sizeof(buf), "Src: %s", asrc);
+    }
+    draw_clipped(s, x, y, c_thm.w - 20, buf, manual_temp ? COL_GOLD : COL_TEXT, manual_temp);
+
+    /* Breakdown of CPU / GPU / Disk sensors + Fans */
+    y += 17;
+    char tsum[96] = "";
+    size_t pos = 0;
+    if (d->temp_cpu_c > -99.0)
+        pos += (size_t)snprintf(tsum + pos, sizeof(tsum) - pos, "CPU:%.0fC ", d->temp_cpu_c);
+    if (d->temp_gpu_c > -99.0 && pos < sizeof(tsum) - 12)
+        pos += (size_t)snprintf(tsum + pos, sizeof(tsum) - pos, "GPU:%.0fC ", d->temp_gpu_c);
+    if (d->temp_disk_c > -99.0 && pos < sizeof(tsum) - 12)
+        pos += (size_t)snprintf(tsum + pos, sizeof(tsum) - pos, "NVMe:%.0fC ", d->temp_disk_c);
+    if (d->fan_max_rpm >= 0 && pos < sizeof(tsum) - 16)
+        snprintf(tsum + pos, sizeof(tsum) - pos, "Fan:%dRPM", d->fan_max_rpm);
+    else if (pos == 0)
+        snprintf(tsum, sizeof(tsum), "Fans: n/a");
+    draw_clipped(s, x, y, c_thm.w - 20, tsum, COL_MUTED, false);
 
     y += 18;
-    gfx_draw_led(s, x, y + 3, d->led_fan, pulse);
-    if (d->fan_max_rpm >= 0) snprintf(buf, sizeof(buf), "Fans: %d   Max: %d RPM", d->fans, d->fan_max_rpm);
-    else snprintf(buf, sizeof(buf), "Fans: n/a");
-    draw_clipped(s, x + 16, y, c_thm.w - 36, buf, COL_MUTED, false);
-
-    y += 20;
-    sp_h = c_thm.y + c_thm.h - y - 8;
-    if (sp_h >= 20) {
+    sp_h = c_thm.y + c_thm.h - y - 6;
+    if (sp_h >= 18) {
         gfx_draw_sparkline(s, x, y, c_thm.w - 20, sp_h, d->hist_tmp, d->hist_head, d->hist_count, sev_col(d->led_tmp));
-        gfx_draw_text(s, x + 5, y + 3, "TMP C", COL_MUTED, 0, false, false);
+        gfx_draw_text(s, x + 5, y + 2, manual_temp ? "SEL C" : "CPU C", COL_MUTED, 0, false, false);
     }
 
     /* ── Memory & Storage Card ── */
@@ -524,7 +622,7 @@ static void render_tab_hw(const panel_state_t *p, surface_t *s, rect_t area,
     snprintf(buf, sizeof(buf), "Swap: %ld MB   OOM kills: %d", d->swap_used_mb, d->oom_kills);
     draw_clipped(s, x, y, c_mem.w - 20, buf, d->oom_kills > 0 ? COL_FAIL : COL_MUTED, false);
 
-    y += 22;
+    y += 20;
     gfx_hline(s, c_mem.x + 8, y, c_mem.w - 16, COL_FRAME_MID);
     y += 8;
 
@@ -539,7 +637,9 @@ static void render_tab_hw(const panel_state_t *p, surface_t *s, rect_t area,
     draw_clipped(s, x, y, c_mem.w - 20, buf, d->ro_fs ? COL_FAIL : COL_TEXT, false);
 
     y += 18;
-    snprintf(buf, sizeof(buf), "cgroup2: %s   Load: %s", d->cgroup2_ok ? "yes" : "no", p->loadavg_str);
+    char iom[16];
+    fmt_rate_short(d->io_1m_kbps, iom, sizeof(iom));
+    snprintf(buf, sizeof(buf), "I/O 1m: %s/s (%d%%)   Load: %s", iom, d->io_1m_pct, p->loadavg_str);
     draw_clipped(s, x, y, c_mem.w - 20, buf, COL_MUTED, false);
 
     /* ── Subsystems Card ── */
@@ -547,15 +647,13 @@ static void render_tab_hw(const panel_state_t *p, surface_t *s, rect_t area,
     x = c_sub.x + 10; y = c_sub.y + 28;
     int row_step = (c_sub.h - 36) / 6;
     if (row_step < 18) row_step = 18;
-    if (row_step > 25) row_step = 25;
+    if (row_step > 24) row_step = 24;
 
-    /* GPU */
     gfx_draw_led(s, x, y + 3, d->led_gpu, pulse);
     snprintf(buf, sizeof(buf), "GPU: %s (%s)", d->gpu_driver[0] ? d->gpu_driver : "none", d->gpu_ok ? "render OK" : "no render");
     draw_clipped(s, x + 16, y, c_sub.w - 28, buf, COL_TEXT, false);
     y += row_step;
 
-    /* Clock */
     gfx_draw_led(s, x, y + 3, d->led_clk, pulse);
     snprintf(buf, sizeof(buf), "CLK: %s · RTC:%s · NTP:%s",
              d->clocksource[0] ? d->clocksource : "n/a",
@@ -563,7 +661,6 @@ static void render_tab_hw(const panel_state_t *p, surface_t *s, rect_t area,
     draw_clipped(s, x + 16, y, c_sub.w - 28, buf, d->ntp_sync ? COL_TEXT : COL_WARN, false);
     y += row_step;
 
-    /* Power */
     gfx_draw_emoji(s, x - 3, y, 0x1F50Bu, 0x0C101Du, false); /* 🔋 */
     if (d->bat_pct >= 0) {
         snprintf(buf, sizeof(buf), "PWR: BAT %d%% · AC:%s · %sW",
@@ -574,19 +671,16 @@ static void render_tab_hw(const panel_state_t *p, surface_t *s, rect_t area,
     draw_clipped(s, x + 16, y, c_sub.w - 28, buf, COL_TEXT, false);
     y += row_step;
 
-    /* Kernel */
     gfx_draw_emoji(s, x - 3, y, 0x1F427u, 0x0C101Du, false); /* 🐧 */
-    snprintf(buf, sizeof(buf), "KRN: taint=%d · dmesg_errs=%d", d->taint, d->dmesg_errs);
+    snprintf(buf, sizeof(buf), "KRN: taint=%d · dmesg_errs=%d · cg2=%s", d->taint, d->dmesg_errs, d->cgroup2_ok ? "yes" : "no");
     draw_clipped(s, x + 16, y, c_sub.w - 28, buf, d->dmesg_errs > 0 ? COL_WARN : COL_TEXT, false);
     y += row_step;
 
-    /* Procs */
     gfx_draw_emoji(s, x - 3, y, 0x1F527u, 0x0C101Du, false); /* 🔧 */
-    snprintf(buf, sizeof(buf), "PRC: zombie=%d · D-state=%d", d->procs_z, d->procs_d);
-    draw_clipped(s, x + 16, y, c_sub.w - 28, buf, (d->procs_z > 0 || d->procs_d > 0) ? COL_WARN : COL_TEXT, false);
+    snprintf(buf, sizeof(buf), "PRC: Z=%d D=%d · PROJ:%d(%d up)", d->procs_z, d->procs_d, d->proj_count, d->proj_up);
+    draw_clipped(s, x + 16, y, c_sub.w - 28, buf, (d->procs_z > 0 || d->procs_d > 0 || d->proj_fail > 0) ? COL_WARN : COL_TEXT, false);
     y += row_step;
 
-    /* Summary Issues & Reports */
     gfx_draw_emoji(s, x - 3, y, (d->issues > 0 || d->error_reports > 0) ? 0x26A0u : 0x2705u, 0x0C101Du, false);
     snprintf(buf, sizeof(buf), "ISSUES: %d · REPORTS: %d · PRE:%s",
              d->issues, d->error_reports, d->preflight[0] ? d->preflight : "n/a");
@@ -594,77 +688,183 @@ static void render_tab_hw(const panel_state_t *p, surface_t *s, rect_t area,
                  d->error_reports > 0 ? COL_FAIL : (d->issues > 0 ? COL_WARN : COL_OK), true);
 }
 
-/* ── Tab 1: PR-200 Boot, Services & Projects ──────────────────────────────── */
-static void render_tab_pr200(const panel_state_t *p, surface_t *s, rect_t area, bool pulse) {
-    char buf[128];
+/* ── Tab 1: PR-200 Projects & Live/1m KPIs Dashboard ──────────────────────── */
+static void render_tab_pr200(const panel_state_t *p, surface_t *s, rect_t area,
+                             const diag_data_t *d, bool pulse) {
+    char buf[160];
 
-    rect_t strip = { area.x, area.y, area.w, 30 };
+    /* Top Aggregate KPI Banner with 3x 32px Classic Analog Needle Gauges */
+    rect_t strip = { area.x, area.y, area.w, 46 };
     gfx_fill_rect(s, strip.x, strip.y, strip.w, strip.h, COL_PANEL_BG2);
     gfx_hline(s, strip.x, strip.y, strip.w, COL_FRAME_MID);
     gfx_hline(s, strip.x, strip.y + strip.h - 1, strip.w, COL_FRAME_SHAD);
 
-    gfx_draw_emoji(s, strip.x + 8, strip.y + 7, 0x1F680u, COL_PANEL_BG2, false); /* 🚀 */
-    snprintf(buf, sizeof(buf), "PR-200 Runtime · boot.state=%s · stages=%d · svc=%d · proj=%d",
-             p->boot_state, p->n_stages, p->n_svcs, p->n_projs);
-    draw_clipped(s, strip.x + 28, strip.y + 7, strip.w - 36, buf, COL_TEXT, true);
+    int sx = strip.x + 8;
+    int sy = strip.y + 7;
 
-    int gap = 10;
-    int y0 = area.y + 38;
-    int rem_h = area.h - 38;
-    int col_w = (area.w - gap) / 2;
+    /* 3 classic 32x32 analog needle dials: AGG, CPU, I/O (live needle + gold 1m pip) */
+    gfx_draw_needle_meter(s, sx, sy, 32, d->agg_live_pct, d->agg_1m_pct, "AGG", pct_col(d->agg_live_pct));
+    sx += 38;
+    gfx_draw_needle_meter(s, sx, sy, 32, d->cpu_pct, d->cpu_1m_pct, "CPU", sev_col(d->led_cpu));
+    sx += 38;
+    gfx_draw_needle_meter(s, sx, sy, 32, d->io_util_pct, d->io_1m_pct, "I/O", sev_col(d->led_io));
+    sx += 42;
 
-    rect_t c_boot = { area.x, y0, col_w, rem_h };
-    int svc_h = (rem_h - gap) * 62 / 100;
-    rect_t c_svc  = { area.x + col_w + gap, y0, area.w - col_w - gap, svc_h };
-    rect_t c_proj = { area.x + col_w + gap, y0 + svc_h + gap, area.w - col_w - gap, rem_h - gap - svc_h };
+    gfx_vline(s, sx, strip.y + 6, strip.h - 12, COL_FRAME_MID);
+    sx += 10;
 
-    /* Boot Stages */
-    draw_subcard(s, c_boot, COL_ACCENT, 0x1F680u, "BOOT STAGES (/run/club/boot)");
-    int x = c_boot.x + 10, y = c_boot.y + 30;
-    if (p->n_stages == 0) {
-        draw_clipped(s, x, y, c_boot.w - 20, "Sin /run/club/boot/*.state", COL_MUTED, false);
-        draw_clipped(s, x, y + 20, c_boot.w - 20, "(visible al arrancar con PR-200)", COL_MUTED, false);
-    } else {
-        for (int i = 0; i < p->n_stages && y + 18 <= c_boot.y + c_boot.h - 6; i++) {
-            const club_stage_t *st = &p->stages[i];
-            gfx_draw_emoji(s, x, y, state_str_to_emoji(st->state), 0x0C101Du, false);
-            snprintf(buf, sizeof(buf), "%-12s %s", st->name, st->detail[0] ? st->detail : st->state);
-            draw_clipped(s, x + 22, y, c_boot.w - 34, buf, sev_col(state_str_to_led(st->state)), false);
-            y += 22;
-        }
-    }
+    char rb[16], wb[16], iom[16];
+    fmt_rate_short(d->io_read_kbps, rb, sizeof(rb));
+    fmt_rate_short(d->io_write_kbps, wb, sizeof(wb));
+    fmt_rate_short(d->io_1m_kbps, iom, sizeof(iom));
 
-    /* Services */
-    draw_subcard(s, c_svc, COL_GOLD, 0x1F527u, "SERVICES (/run/club/svc)");
-    x = c_svc.x + 10; y = c_svc.y + 30;
-    if (p->n_svcs == 0) {
-        draw_clipped(s, x, y, c_svc.w - 20, "Sin servicios supervisados activos", COL_MUTED, false);
-    } else {
-        for (int i = 0; i < p->n_svcs && y + 18 <= c_svc.y + c_svc.h - 6; i++) {
-            const club_svc_t *sv = &p->svcs[i];
-            led_state_t led = state_str_to_led(sv->state);
+    int rem_w = strip.x + strip.w - sx - 10;
+    snprintf(buf, sizeof(buf), "AGG %2d%%(1m:%2d%%) · CPU %2d%%(1m:%2d%%) · I/O %2d%%(1m:%2d%%) R:%s W:%s 1m:%s/s",
+             d->agg_live_pct, d->agg_1m_pct, d->cpu_pct, d->cpu_1m_pct,
+             d->io_util_pct, d->io_1m_pct, rb, wb, iom);
+    draw_clipped(s, sx, strip.y + 6, rem_w, buf, COL_TEXT, true);
+
+    int total_projs = (d->proj_count > 0) ? d->proj_count : p->n_projs;
+    snprintf(buf, sizeof(buf), "PR-200: %s · Proyectos:%d (up:%d fail:%d) · DSK /:%ldMB free (%d%%)%s%s",
+             p->boot_state, total_projs, d->proj_up, d->proj_fail,
+             d->root_free_mb, d->root_free_pct,
+             p->backup_summary[0] ? " · " : "", p->backup_summary);
+    draw_clipped(s, sx, strip.y + 24, rem_w, buf,
+                 d->proj_fail > 0 ? COL_FAIL : COL_MUTED, false);
+
+    /* Main Layout: Top 56% Full-Width PROJECTS KPIs, Bottom 44% Services + Boot Stages */
+    int gap = 8;
+    int y0 = area.y + 54;
+    int rem_h = area.h - 54;
+    int proj_h = (rem_h - gap) * 58 / 100;
+    int bot_h  = rem_h - gap - proj_h;
+    int half_w = (area.w - gap) / 2;
+
+    rect_t c_proj = { area.x, y0, area.w, proj_h };
+    rect_t c_svc  = { area.x, y0 + proj_h + gap, half_w, bot_h };
+    rect_t c_boot = { area.x + half_w + gap, y0 + proj_h + gap, area.w - half_w - gap, bot_h };
+
+    /* ── PR-200 Projects Live / 1m KPI Table ── */
+    char phdr[80];
+    snprintf(phdr, sizeof(phdr), "PROJECTS PR-200 (%d) · LIVE / 1m KPIs (CPU · I/O · RAM · DISK)", total_projs);
+    draw_subcard(s, c_proj, d->proj_fail > 0 ? COL_FAIL : COL_ALT_APP, 0x1F4C1u, phdr); /* 📁 */
+
+    int x = c_proj.x + 10;
+    int y = c_proj.y + 26;
+
+    if (d->proj_count > 0) {
+        /* Column positions scaled nicely to card width */
+        int col_name = x + 16;
+        int col_st   = col_name + 136;
+        int col_ctr  = col_st + 66;
+        int col_cpu  = col_ctr + 38;
+        int col_io   = col_cpu + 116;
+        int col_ram  = col_io + 126;
+        int col_dsk  = col_ram + 68;
+
+        gfx_draw_text(s, col_name, y, "PROYECTO",     COL_MUTED, 0, false, true);
+        gfx_draw_text(s, col_st,   y, "ESTADO",       COL_MUTED, 0, false, true);
+        gfx_draw_text(s, col_ctr,  y, "CTR",          COL_MUTED, 0, false, true);
+        gfx_draw_text(s, col_cpu,  y, "CPU live/1m",  COL_MUTED, 0, false, true);
+        gfx_draw_text(s, col_io,   y, "I/O live/1m",  COL_MUTED, 0, false, true);
+        if (col_ram + 50 < c_proj.x + c_proj.w)
+            gfx_draw_text(s, col_ram, y, "RAM", COL_MUTED, 0, false, true);
+        if (col_dsk + 50 < c_proj.x + c_proj.w)
+            gfx_draw_text(s, col_dsk, y, "DISCO", COL_MUTED, 0, false, true);
+        y += 17;
+        gfx_hline(s, c_proj.x + 8, y, c_proj.w - 16, COL_FRAME_MID);
+        y += 4;
+
+        int max_rows = (c_proj.y + c_proj.h - y - 4) / 20;
+        if (max_rows < 1) max_rows = 1;
+        int scroll = p->proj_scroll;
+        if (scroll > d->proj_count - max_rows) scroll = d->proj_count - max_rows;
+        if (scroll < 0) scroll = 0;
+
+        for (int i = scroll; i < d->proj_count && y + 18 <= c_proj.y + c_proj.h - 4; i++) {
+            const term_proj_kpi_t *pr = &d->projs[i];
+            led_state_t led = state_str_to_led(pr->state);
+            if (((i - scroll) & 1) == 1) {
+                gfx_fill_rect(s, c_proj.x + 6, y - 1, c_proj.w - 12, 19, 0x0F1526u);
+            }
             gfx_draw_led(s, x, y + 3, led, pulse);
-            if (sv->pid > 0) snprintf(buf, sizeof(buf), "%-15s %-8s pid=%d", sv->name, sv->state, sv->pid);
-            else if (sv->fails > 0) snprintf(buf, sizeof(buf), "%-15s %-8s fails=%d", sv->name, sv->state, sv->fails);
-            else snprintf(buf, sizeof(buf), "%-15s %s", sv->name, sv->state);
-            draw_clipped(s, x + 16, y, c_svc.w - 28, buf, sev_col(led), false);
-            y += 22;
-        }
-    }
+            draw_clipped(s, col_name, y, col_st - col_name - 6, pr->name, COL_TEXT, true);
+            draw_clipped(s, col_st,   y, 62, pr->state, sev_col(led), false);
 
-    /* Projects */
-    draw_subcard(s, c_proj, COL_ALT_APP, 0x1F4C1u, "PROJECTS (/run/club/project)");
-    x = c_proj.x + 10; y = c_proj.y + 30;
-    if (p->n_projs == 0) {
-        draw_clipped(s, x, y, c_proj.w - 20, "Sin proyectos PR-200 activos", COL_MUTED, false);
-    } else {
-        for (int i = 0; i < p->n_projs && y + 18 <= c_proj.y + c_proj.h - 6; i++) {
+            snprintf(buf, sizeof(buf), "%2d", pr->containers);
+            gfx_draw_text(s, col_ctr + 4, y, buf, pr->containers > 0 ? COL_ACCENT : COL_MUTED, 0, false, false);
+
+            snprintf(buf, sizeof(buf), "%4.1f%%/%4.1f%%", pr->cpu_live_pct, pr->cpu_1m_pct);
+            uint32_t ccol = (pr->cpu_live_pct >= 75.0) ? COL_FAIL : (pr->cpu_live_pct >= 40.0 ? COL_WARN : COL_OK);
+            gfx_draw_text(s, col_cpu, y, buf, ccol, 0, false, false);
+
+            char il[12], im[12];
+            fmt_rate_short(pr->io_live_kbps, il, sizeof(il));
+            fmt_rate_short(pr->io_1m_kbps, im, sizeof(im));
+            snprintf(buf, sizeof(buf), "%5s/%-5s", il, im);
+            uint32_t iocol = (pr->io_live_kbps >= 20480.0) ? COL_WARN : COL_ACCENT;
+            gfx_draw_text(s, col_io, y, buf, iocol, 0, false, false);
+
+            if (col_ram + 50 < c_proj.x + c_proj.w) {
+                snprintf(buf, sizeof(buf), "%4ldM", pr->mem_mb);
+                gfx_draw_text(s, col_ram, y, buf, COL_TEXT, 0, false, false);
+            }
+            if (col_dsk + 50 < c_proj.x + c_proj.w) {
+                char ds[16];
+                fmt_mb_short(pr->disk_used_mb, ds, sizeof(ds));
+                if (pr->disk_used_pct >= 0)
+                    snprintf(buf, sizeof(buf), "%s(%d%%)", ds, pr->disk_used_pct);
+                else
+                    snprintf(buf, sizeof(buf), "%s", ds);
+                uint32_t dcol = (pr->disk_used_pct >= 85) ? COL_FAIL : (pr->disk_used_pct >= 70 ? COL_WARN : COL_TEXT);
+                draw_clipped(s, col_dsk, y, c_proj.x + c_proj.w - col_dsk - 8, buf, dcol, false);
+            }
+            y += 20;
+        }
+    } else if (p->n_projs > 0) {
+        for (int i = 0; i < p->n_projs && y + 18 <= c_proj.y + c_proj.h - 4; i++) {
             const club_proj_t *pr = &p->projs[i];
             led_state_t led = state_str_to_led(pr->state);
             gfx_draw_led(s, x, y + 3, led, pulse);
-            snprintf(buf, sizeof(buf), "%-22s %s", pr->name, pr->state);
+            snprintf(buf, sizeof(buf), "%-24s %s", pr->name, pr->state);
             draw_clipped(s, x + 16, y, c_proj.w - 28, buf, sev_col(led), false);
             y += 20;
+        }
+    } else {
+        draw_clipped(s, x, y + 6, c_proj.w - 20, "Sin proyectos PR-200 activos (/home/*/checkout/*/prod.sh o /run/club/project/)", COL_MUTED, false);
+        draw_clipped(s, x, y + 26, c_proj.w - 20, "Al arrancar proyectos con Docker/ZFS veras CPU, I/O, RAM y disco live/1m aqui.", COL_ACCENT, false);
+    }
+
+    /* ── Supervised Services (Bottom-Left) ── */
+    draw_subcard(s, c_svc, COL_GOLD, 0x1F527u, "SERVICES (/run/club/svc)"); /* 🔧 */
+    x = c_svc.x + 10; y = c_svc.y + 28;
+    if (p->n_svcs == 0) {
+        draw_clipped(s, x, y, c_svc.w - 20, "Sin servicios supervisados activos", COL_MUTED, false);
+    } else {
+        for (int i = 0; i < p->n_svcs && y + 18 <= c_svc.y + c_svc.h - 4; i++) {
+            const club_svc_t *sv = &p->svcs[i];
+            led_state_t led = state_str_to_led(sv->state);
+            gfx_draw_led(s, x, y + 3, led, pulse);
+            if (sv->pid > 0) snprintf(buf, sizeof(buf), "%-14s %-7s pid=%d", sv->name, sv->state, sv->pid);
+            else if (sv->fails > 0) snprintf(buf, sizeof(buf), "%-14s %-7s fails=%d", sv->name, sv->state, sv->fails);
+            else snprintf(buf, sizeof(buf), "%-14s %s", sv->name, sv->state);
+            draw_clipped(s, x + 16, y, c_svc.w - 28, buf, sev_col(led), false);
+            y += 19;
+        }
+    }
+
+    /* ── Boot Stages (Bottom-Right) ── */
+    draw_subcard(s, c_boot, COL_ACCENT, 0x1F680u, "BOOT STAGES (/run/club/boot)"); /* 🚀 */
+    x = c_boot.x + 10; y = c_boot.y + 28;
+    if (p->n_stages == 0) {
+        draw_clipped(s, x, y, c_boot.w - 20, "Sin /run/club/boot/*.state (init PR-200)", COL_MUTED, false);
+    } else {
+        for (int i = 0; i < p->n_stages && y + 18 <= c_boot.y + c_boot.h - 4; i++) {
+            const club_stage_t *st = &p->stages[i];
+            gfx_draw_emoji(s, x, y, state_str_to_emoji(st->state), 0x0C101Du, false);
+            snprintf(buf, sizeof(buf), "%-11s %s", st->name, st->detail[0] ? st->detail : st->state);
+            draw_clipped(s, x + 22, y, c_boot.w - 34, buf, sev_col(state_str_to_led(st->state)), false);
+            y += 19;
         }
     }
 }
@@ -680,7 +880,6 @@ static void render_tab_errlog(const panel_state_t *p, surface_t *s, rect_t area,
     rect_t c_rep = { area.x, area.y, area.w, rep_h };
     rect_t c_log = { area.x, area.y + rep_h + gap, area.w, log_h };
 
-    /* Error reports */
     char hdr[64];
     snprintf(hdr, sizeof(hdr), "ERROR REPORTS (%d) · DMESG ERRS: %d", p->n_reports, d->dmesg_errs);
     draw_subcard(s, c_rep, p->n_reports > 0 ? COL_FAIL : COL_OK,
@@ -703,7 +902,6 @@ static void render_tab_errlog(const panel_state_t *p, surface_t *s, rect_t area,
         }
     }
 
-    /* Recent toast/signal history */
     int nlog = fx_toast_log_count(fx);
     snprintf(hdr, sizeof(hdr), "RECENT TOASTS & SIGNALS (%d)", nlog);
     draw_subcard(s, c_log, COL_ACCENT, 0x1F9FEu, hdr); /* 🧾 */
@@ -739,23 +937,21 @@ void panel_render(const panel_state_t *p, surface_t *s,
 
     bool pulse = ((now_ms / 500) & 1) == 0;
 
-    /* Dim background behind modal */
     gfx_blend_rect(s, 0, 0, s->w, s->h, 0x03050Au, 168);
 
-    int mw = s->w - 64;
-    if (mw > 840) mw = 840;
+    int mw = s->w - 56;
+    if (mw > 860) mw = 860;
     if (mw < 560) mw = s->w - 20;
-    int mh = s->h - 54;
-    if (mh > 476) mh = 476;
+    int mh = s->h - 48;
+    if (mh > 488) mh = 488;
     if (mh < 340) mh = s->h - 20;
 
     rect_t modal = { (s->w - mw) / 2, (s->h - mh) / 2, mw, mh };
-    uint32_t accent = (d->error_reports > 0 || d->led_sys == LED_FAIL) ? COL_FAIL :
+    uint32_t accent = (d->error_reports > 0 || d->led_sys == LED_FAIL || d->proj_fail > 0) ? COL_FAIL :
                       (d->led_sys == LED_WARN) ? COL_WARN : COL_ACCENT;
 
     gfx_draw_frame(s, modal, COL_PANEL_BG, accent, "CODECLUB DIAGNOSTICS", 0x1FA7Au);
 
-    /* Tab bar */
     const struct { const char *key; uint32_t emoji; const char *lbl; } tabs[3] = {
         { "1", 0x1FA7Au, "HW & SYS"  },
         { "2", 0x1F680u, "PR-200"    },
@@ -766,9 +962,13 @@ void panel_render(const panel_state_t *p, surface_t *s,
     int tx = modal.x + 14;
     for (int i = 0; i < 3; i++) {
         bool active = (p->tab == i);
-        char lbl[32];
-        if (i == 2 && p->n_reports > 0) snprintf(lbl, sizeof(lbl), "[%s] %s (%d)", tabs[i].key, tabs[i].lbl, p->n_reports);
-        else snprintf(lbl, sizeof(lbl), "[%s] %s", tabs[i].key, tabs[i].lbl);
+        char lbl[36];
+        if (i == 1 && d->proj_count > 0)
+            snprintf(lbl, sizeof(lbl), "[%s] %s (%d)", tabs[i].key, tabs[i].lbl, d->proj_count);
+        else if (i == 2 && p->n_reports > 0)
+            snprintf(lbl, sizeof(lbl), "[%s] %s (%d)", tabs[i].key, tabs[i].lbl, p->n_reports);
+        else
+            snprintf(lbl, sizeof(lbl), "[%s] %s", tabs[i].key, tabs[i].lbl);
 
         int tw = (int)strlen(lbl) * CELL_W + 32;
         uint32_t bg = active ? COL_PANEL_BG2 : 0x0B0F1Cu;
@@ -785,10 +985,8 @@ void panel_render(const panel_state_t *p, surface_t *s,
         tx += tw + 8;
     }
 
-    /* Divider under tabs */
     gfx_hline(s, modal.x + 10, ty + 24, modal.w - 20, COL_FRAME_MID);
 
-    /* Content area */
     rect_t area = {
         .x = modal.x + 14,
         .y = ty + 32,
@@ -797,13 +995,12 @@ void panel_render(const panel_state_t *p, surface_t *s,
     };
 
     if (p->tab == 0) render_tab_hw(p, s, area, d, pulse);
-    else if (p->tab == 1) render_tab_pr200(p, s, area, pulse);
+    else if (p->tab == 1) render_tab_pr200(p, s, area, d, pulse);
     else render_tab_errlog(p, s, area, d, fx);
 
-    /* Footer controls hint */
     int fy = modal.y + modal.h - 24;
     gfx_hline(s, modal.x + 10, fy - 4, modal.w - 20, COL_FRAME_MID);
     draw_clipped(s, modal.x + 14, fy, modal.w - 28,
-                 "Tab / 1-3: Vista · R: Refrescar · F8: Captura PPM · Esc / F10: Cerrar",
+                 "Tab/1-3: Vista · T/[/]: Sensor Temp · Up/Dn: Scroll · R: Refrescar · Esc/F10: Cerrar",
                  COL_MUTED, false);
 }

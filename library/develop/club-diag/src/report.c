@@ -97,7 +97,7 @@ static int parse_kv_str(const char *line, const char *key, char *out, size_t sz)
 }
 
 typedef struct {
-    series_t cpu, iow, load, mem_av, temp, fan, pwr, psi_c, psi_m, psi_i, root;
+    series_t cpu, iow, io_u, io_kb, agg, load, mem_av, temp, fan, pwr, psi_c, psi_m, psi_i, root;
     long samples;
     long n_ok, n_warn, n_fail;
     char first_ts[32], last_ts[32];
@@ -127,6 +127,9 @@ static void ingest_metrics_file(const char *path, time_t cutoff, report_acc_t *a
         double v = 0;
         if (parse_kv_double(line, "cpu", &v) == 0 && v >= 0.0)    series_push(&a->cpu, v);
         if (parse_kv_double(line, "iow", &v) == 0 && v >= 0.0)    series_push(&a->iow, v);
+        if (parse_kv_double(line, "io_u", &v) == 0 && v >= 0.0)   series_push(&a->io_u, v);
+        if (parse_kv_double(line, "io_kb", &v) == 0 && v >= 0.0)  series_push(&a->io_kb, v);
+        if (parse_kv_double(line, "agg", &v) == 0 && v >= 0.0)    series_push(&a->agg, v);
         if (parse_kv_double(line, "load", &v) == 0 && v >= 0.0)   series_push(&a->load, v);
         if (parse_kv_double(line, "mem_av", &v) == 0 && v >= 0.0) series_push(&a->mem_av, v);
         if (parse_kv_double(line, "temp", &v) == 0 && v >= 0.0)   series_push(&a->temp, v);
@@ -168,9 +171,12 @@ int diag_print_report(const char *metrics_path, const char *boot_last_path,
                acc.first_ts, acc.last_ts, acc.samples, acc.n_ok, acc.n_warn, acc.n_fail);
         series_print("CPU uso",     &acc.cpu,    "%");
         series_print("CPU iowait",  &acc.iow,    "%");
+        series_print("Disk I/O",    &acc.io_u,   "%");
+        series_print("I/O rate",    &acc.io_kb,  "K/s");
+        series_print("Agg CPU+IO",  &acc.agg,    "%");
         series_print("Load 1m",     &acc.load,   "");
         series_print("RAM avail",   &acc.mem_av, "%");
-        series_print("Temp max",    &acc.temp,   "C");
+        series_print("Temp CPU",    &acc.temp,   "C");
         series_print("Fan max",     &acc.fan,    "RPM");
         series_print("Potencia",    &acc.pwr,    "W");
         series_print("PSI cpu",     &acc.psi_c,  "%");
@@ -218,6 +224,9 @@ int diag_print_report(const char *metrics_path, const char *boot_last_path,
 
     series_free(&acc.cpu);
     series_free(&acc.iow);
+    series_free(&acc.io_u);
+    series_free(&acc.io_kb);
+    series_free(&acc.agg);
     series_free(&acc.load);
     series_free(&acc.mem_av);
     series_free(&acc.temp);

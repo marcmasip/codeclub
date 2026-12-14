@@ -6,7 +6,7 @@
 #include <time.h>
 
 #ifndef CLUB_DIAG_VERSION
-#define CLUB_DIAG_VERSION "0.1.0"
+#define CLUB_DIAG_VERSION "0.2.0"
 #endif
 
 #define DIAG_MAX_TEMPS   32
@@ -16,6 +16,7 @@
 #define DIAG_MAX_DISKS   16
 #define DIAG_MAX_NETS    16
 #define DIAG_MAX_SVCS    64
+#define DIAG_MAX_PROJS   24
 #define DIAG_MAX_PROCS   16
 #define DIAG_MAX_ISSUES  32
 #define DIAG_MAX_DMESG   5
@@ -25,6 +26,14 @@ typedef enum {
     SEV_WARN = 1,
     SEV_FAIL = 2
 } diag_sev_t;
+
+typedef enum {
+    TEMP_KIND_OTHER = 0,
+    TEMP_KIND_BOARD = 1,
+    TEMP_KIND_DISK  = 2,
+    TEMP_KIND_GPU   = 3,
+    TEMP_KIND_CPU   = 4
+} temp_kind_t;
 
 typedef struct {
     /* Hardware / kernel contract expectations (empty or -1 = not enforced) */
@@ -56,12 +65,15 @@ typedef struct {
     char   disk_paths[256];   /* space-separated mount points, default "/" */
     char   net_iface[32];     /* optional preferred iface */
     char   temp_ignore[128];  /* pipe-separated substrings to ignore, default "AUXTIN" */
+    char   temp_sensor[48];   /* preferred primary temp sensor ("auto" or substring) */
 } diag_conf_t;
 
 typedef struct {
-    char   label[48];
-    double temp_c;
-    double crit_c;            /* <= 0 if unknown */
+    char        label[48];
+    double      temp_c;
+    double      crit_c;       /* <= 0 if unknown */
+    temp_kind_t kind;
+    int         priority;     /* higher = better primary CPU/SoC candidate */
 } temp_sensor_t;
 
 typedef struct {
@@ -118,6 +130,26 @@ typedef struct {
     uint64_t oom_kills;
     char     state[16];       /* from /run/club/svc/<name>/state if present */
 } svc_cgroup_t;
+
+typedef struct {
+    char     name[48];        /* project name (from /home/<proj> or /run/club/project) */
+    char     state[16];       /* up, stopped, failed, unknown */
+    int      containers;      /* running docker containers matched */
+    int      pids;            /* total processes (containers + host UID) */
+    uint64_t cpu_usec;        /* cumulative CPU microseconds */
+    uint64_t io_rbytes;       /* cumulative read bytes */
+    uint64_t io_wbytes;       /* cumulative write bytes */
+    uint64_t mem_kb;          /* current RAM KB */
+    long     disk_used_mb;    /* project dataset used MB (-1 if n/a) */
+    long     disk_avail_mb;   /* project dataset avail MB (-1 if n/a) */
+    int      disk_used_pct;   /* 0..100 (-1 if n/a) */
+    int      live_valid;      /* 1 if live delta computed */
+    double   cpu_pct;         /* live CPU % */
+    double   io_kbps;         /* live R+W KB/s */
+    int      m1_valid;        /* 1 if 1m EWMA available */
+    double   cpu_1m_pct;      /* 1-minute EWMA CPU % */
+    double   io_1m_kbps;      /* 1-minute EWMA IO KB/s */
+} proj_kpi_t;
 
 typedef struct {
     int      pid;
@@ -192,6 +224,15 @@ typedef struct {
     /* Thermal & Fans */
     int           temp_count;
     temp_sensor_t temps[DIAG_MAX_TEMPS];
+    double        temp_primary_c;
+    char          temp_primary_src[48];
+    temp_kind_t   temp_primary_kind;
+    double        temp_cpu_c;
+    char          temp_cpu_src[48];
+    double        temp_gpu_c;
+    char          temp_gpu_src[48];
+    double        temp_disk_c;
+    char          temp_disk_src[48];
     double        temp_max_c;
     char          temp_max_src[48];
     int           fan_count;
@@ -211,11 +252,23 @@ typedef struct {
     int        gpu_render_nodes;
     gpu_info_t gpus[DIAG_MAX_GPUS];
 
-    /* Storage */
+    /* Storage & Global Block I/O */
     int         disk_count;
     disk_info_t disks[DIAG_MAX_DISKS];
     int         ro_fs_count;
     char        ro_fs_sample[64];
+    int         io_sampled;
+    double      io_read_kbps;
+    double      io_write_kbps;
+    double      io_util_pct;
+
+    /* Rolling 1-minute & Aggregate KPIs */
+    int         kpi_1m_valid;
+    double      cpu_1m_pct;
+    double      io_1m_util_pct;
+    double      io_1m_kbps;
+    double      agg_live_pct;
+    double      agg_1m_pct;
 
     /* Network */
     int        net_count;
@@ -235,9 +288,11 @@ typedef struct {
     int      bad_proc_count;
     proc_entry_t bad_procs[DIAG_MAX_PROCS];
 
-    /* PR-200 cgroup2 services */
+    /* PR-200 cgroup2 services & projects */
     int          svc_count;
     svc_cgroup_t svcs[DIAG_MAX_SVCS];
+    int          proj_count;
+    proj_kpi_t   projs[DIAG_MAX_PROJS];
 
     /* Evaluation */
     diag_sev_t overall;
@@ -252,6 +307,7 @@ typedef struct {
     diag_sev_t sev_disk;
     diag_sev_t sev_net;
     diag_sev_t sev_proc;
+    diag_sev_t sev_proj;
 
     int          issue_count;
     diag_issue_t issues[DIAG_MAX_ISSUES];
@@ -266,11 +322,14 @@ int  diag_collect(diag_snap_t *s, const diag_conf_t *c, int sample_ms, int want_
 void diag_evaluate(diag_snap_t *s, const diag_conf_t *c);
 
 /* Formatters */
+const char *diag_temp_kind_str(temp_kind_t k);
 void diag_print_human(const diag_snap_t *s, int color);
 void diag_print_env(const diag_snap_t *s);
 void diag_print_compact(const diag_snap_t *s);
 void diag_print_log(const diag_snap_t *s);
 void diag_print_top(const diag_snap_t *s, int color);
+void diag_print_sensors(const diag_snap_t *s, int color);
+void diag_print_projects(const diag_snap_t *s, int color);
 
 /* Historical report */
 int  diag_print_report(const char *metrics_path, const char *boot_last_path,

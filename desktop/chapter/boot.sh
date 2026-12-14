@@ -115,7 +115,7 @@ ins_wget() {
 
 ins_club_diag() {
     at_desc "Unified kernel/hardware diagnosis & lightweight telemetry for codeclub"
-    at_local club-diag 0.1.0 &&
+    at_local club-diag 0.2.0 &&
     o && make clean && cf_mode="make" && mo PREFIX=/usr && mi PREFIX=/usr
 }
 
@@ -127,6 +127,6 @@ ins_club_watch() {
 
 ins_club_term() {
     at_desc "Retro pixel-art framebuffer console with color emojis & club-diag HUD"
-    at_local club-term 0.2.0 &&
-    o && make clean && cf_mode="make" && mo PREFIX=/usr NO_SDL=1 && mi PREFIX=/usr NO_SDL=1
+    at_local club-term 0.4.0 &&
+    o && make clean && cf_mode="make" && mo PREFIX=/usr && mi PREFIX=/usr
 }

@@ -144,6 +144,7 @@ void diag_conf_defaults(diag_conf_t *c) {
     c->min_root_mb   = 50;
     snprintf(c->disk_paths, sizeof(c->disk_paths), "/");
     snprintf(c->temp_ignore, sizeof(c->temp_ignore), "AUXTIN");
+    snprintf(c->temp_sensor, sizeof(c->temp_sensor), "auto");
 
     /* Pull existing PR-200 host.conf env vars if exported */
     const char *ev;
@@ -151,6 +152,7 @@ void diag_conf_defaults(diag_conf_t *c) {
     if ((ev = getenv("CLUB_MIN_ROOT_MB")) && ev[0])   c->min_root_mb = atol(ev);
     if ((ev = getenv("CLUB_TIME_MIN_YEAR")) && ev[0]) c->expect_year_min = atoi(ev);
     if ((ev = getenv("CLUB_NET_IFACE")) && ev[0])     snprintf(c->net_iface, sizeof(c->net_iface), "%s", ev);
+    if ((ev = getenv("CLUB_TEMP_SENSOR")) && ev[0])   snprintf(c->temp_sensor, sizeof(c->temp_sensor), "%s", ev);
     if ((ev = getenv("CLUB_DATA_MOUNTS")) && ev[0]) {
         snprintf(c->disk_paths, sizeof(c->disk_paths), "/ %s", ev);
     }
@@ -202,6 +204,8 @@ int diag_conf_load(diag_conf_t *c, const char *path) {
         else if (strcmp(k, "DISK_PATHS") == 0)          snprintf(c->disk_paths, sizeof(c->disk_paths), "%s", v);
         else if (strcmp(k, "NET_IFACE") == 0)           snprintf(c->net_iface, sizeof(c->net_iface), "%s", v);
         else if (strcmp(k, "TEMP_IGNORE") == 0)         snprintf(c->temp_ignore, sizeof(c->temp_ignore), "%s", v);
+        else if (strcmp(k, "TEMP_SENSOR") == 0 || strcmp(k, "TEMP_PRIMARY") == 0)
+            snprintf(c->temp_sensor, sizeof(c->temp_sensor), "%s", v);
     }
     fclose(fp);
     return 0;
@@ -620,10 +624,135 @@ static void collect_power(diag_snap_t *s) {
         s->power_total_w = s->rapl_power_w;
 }
 
+static void classify_temp_sensor(const char *chip, const char *lbl,
+                                 temp_kind_t *out_kind, int *out_prio) {
+    *out_kind = TEMP_KIND_OTHER;
+    *out_prio = 10;
+
+    /* CPU / SoC sensors */
+    if (strcmp(chip, "coretemp") == 0) {
+        *out_kind = TEMP_KIND_CPU;
+        if (strstr(lbl, "Package") || strstr(lbl, "Pkg")) *out_prio = 100;
+        else if (strstr(lbl, "Core")) *out_prio = 86;
+        else *out_prio = 82;
+        return;
+    }
+    if (strcmp(chip, "k10temp") == 0 || strcmp(chip, "zenpower") == 0 ||
+        strcmp(chip, "fam15h_power") == 0) {
+        *out_kind = TEMP_KIND_CPU;
+        if (strcasecmp(lbl, "Tdie") == 0) *out_prio = 100;
+        else if (strcasecmp(lbl, "Tctl") == 0) *out_prio = 98;
+        else if (strncasecmp(lbl, "Tccd", 4) == 0) *out_prio = 90;
+        else *out_prio = 85;
+        return;
+    }
+    if (strcmp(chip, "applesmc") == 0) {
+        if (lbl[0] == 'T' && lbl[1] == 'C') {
+            *out_kind = TEMP_KIND_CPU;
+            if (strcmp(lbl, "TC0P") == 0 || strcmp(lbl, "TC0D") == 0 || strcmp(lbl, "TC0E") == 0)
+                *out_prio = 98;
+            else
+                *out_prio = 88;
+            return;
+        }
+        if (lbl[0] == 'T' && lbl[1] == 'G') {
+            *out_kind = TEMP_KIND_GPU;
+            *out_prio = 55;
+            return;
+        }
+        *out_kind = TEMP_KIND_BOARD;
+        *out_prio = 30;
+        return;
+    }
+    if (strstr(chip, "cpu_thermal") || strstr(chip, "cpu-thermal") ||
+        strstr(chip, "soc_thermal") || strstr(chip, "bcm2835_thermal") ||
+        strcmp(chip, "x86_pkg_temp") == 0) {
+        *out_kind = TEMP_KIND_CPU;
+        *out_prio = (strcmp(chip, "x86_pkg_temp") == 0) ? 94 : 96;
+        return;
+    }
+    if (strcmp(chip, "acpitz") == 0 || strncmp(chip, "INT3400", 7) == 0 ||
+        strcmp(chip, "TCPU") == 0) {
+        *out_kind = TEMP_KIND_CPU;
+        *out_prio = 65;
+        return;
+    }
+
+    /* GPU sensors */
+    if (strcmp(chip, "amdgpu") == 0 || strcmp(chip, "radeon") == 0 ||
+        strcmp(chip, "nouveau") == 0 || strcmp(chip, "i915") == 0 ||
+        strcmp(chip, "xe") == 0 || strncmp(chip, "nvidia", 6) == 0) {
+        *out_kind = TEMP_KIND_GPU;
+        if (strcasecmp(lbl, "edge") == 0) *out_prio = 56;
+        else if (strcasecmp(lbl, "junction") == 0) *out_prio = 54;
+        else *out_prio = 50;
+        return;
+    }
+
+    /* Storage / NVMe sensors */
+    if (strcmp(chip, "nvme") == 0 || strcmp(chip, "drivetemp") == 0 ||
+        strncmp(chip, "nvme", 4) == 0) {
+        *out_kind = TEMP_KIND_DISK;
+        *out_prio = 20;
+        return;
+    }
+
+    /* SuperIO / Motherboard / Laptop EC chips */
+    if (strcasestr(lbl, "CPUTIN") || strcasestr(lbl, "CPU") ||
+        strcasestr(lbl, "TSI0") || strcasestr(lbl, "PECI")) {
+        *out_kind = TEMP_KIND_CPU;
+        *out_prio = 78;
+        return;
+    }
+    if (strcasestr(lbl, "GPU")) {
+        *out_kind = TEMP_KIND_GPU;
+        *out_prio = 50;
+        return;
+    }
+    if (strncmp(chip, "nct", 3) == 0 || strncmp(chip, "it87", 4) == 0 ||
+        strncmp(chip, "f718", 4) == 0 || strncmp(chip, "w83", 3) == 0 ||
+        strncmp(chip, "asus", 4) == 0 || strncmp(chip, "thinkpad", 8) == 0 ||
+        strncmp(chip, "dell", 4) == 0 || strncmp(chip, "pch", 3) == 0 ||
+        strncmp(chip, "spd", 3) == 0 || strncmp(chip, "iwlwifi", 7) == 0 ||
+        strcasestr(lbl, "SYSTIN") || strcasestr(lbl, "SMBUS")) {
+        *out_kind = TEMP_KIND_BOARD;
+        *out_prio = 35;
+        return;
+    }
+}
+
+static void record_temp_sensor(diag_snap_t *s, const char *full_lbl, const char *chip,
+                               const char *sub_lbl, double temp_c, double crit_c) {
+    if (s->temp_count >= DIAG_MAX_TEMPS) return;
+    /* Avoid duplicate labels */
+    for (int i = 0; i < s->temp_count; i++) {
+        if (strcmp(s->temps[i].label, full_lbl) == 0) return;
+    }
+    temp_sensor_t *ts = &s->temps[s->temp_count++];
+    snprintf(ts->label, sizeof(ts->label), "%s", full_lbl);
+    ts->temp_c = temp_c;
+    ts->crit_c = crit_c;
+    classify_temp_sensor(chip, sub_lbl, &ts->kind, &ts->priority);
+}
+
+static int cmp_temp_prio_desc(const void *a, const void *b) {
+    const temp_sensor_t *ta = a, *tb = b;
+    if (tb->priority != ta->priority) return tb->priority - ta->priority;
+    if (tb->temp_c > ta->temp_c) return 1;
+    if (tb->temp_c < ta->temp_c) return -1;
+    return strcmp(ta->label, tb->label);
+}
+
 static void collect_thermal_and_fans(diag_snap_t *s, const diag_conf_t *c) {
-    s->temp_max_c = -999.0;
-    s->fan_min_rpm = INT_MAX;
-    s->fan_max_rpm = -1;
+    s->temp_primary_c = -999.0;
+    s->temp_cpu_c     = -999.0;
+    s->temp_gpu_c     = -999.0;
+    s->temp_disk_c    = -999.0;
+    s->temp_max_c     = -999.0;
+    s->fan_min_rpm    = INT_MAX;
+    s->fan_max_rpm    = -1;
+
+    int found_cpu_hwmon = 0;
 
     DIR *d = opendir("/sys/class/hwmon");
     if (d) {
@@ -642,7 +771,7 @@ static void collect_thermal_and_fans(diag_snap_t *s, const diag_conf_t *c) {
                 long long mc = 0;
                 snprintf(p, sizeof(p), "%s/temp%d_input", base, i);
                 if (read_file_ll(p, &mc) < 0) continue;
-                if (mc < -40000 || mc > 200000) continue;
+                if (mc < -30000 || mc > 160000) continue;
 
                 char lbl[32] = "", full_lbl[48] = "";
                 snprintf(p, sizeof(p), "%s/temp%d_label", base, i);
@@ -651,22 +780,21 @@ static void collect_thermal_and_fans(diag_snap_t *s, const diag_conf_t *c) {
                 else
                     snprintf(full_lbl, sizeof(full_lbl), "%.32s:t%d", name, i);
 
+                /* Filter unpopulated 0.0C PCH/board registers and configured ignores */
+                if (mc == 0 && (strstr(lbl, "PCH_") || strstr(lbl, "AUXTIN"))) continue;
                 if (match_substr_list(full_lbl, c->temp_ignore)) continue;
 
-                temp_sensor_t *ts = &s->temps[s->temp_count++];
-                ts->temp_c = (double)mc / 1000.0;
-                ts->crit_c = 0.0;
-                snprintf(ts->label, sizeof(ts->label), "%s", full_lbl);
-
+                double crit_c = 0.0;
                 long long crit = 0;
                 snprintf(p, sizeof(p), "%s/temp%d_crit", base, i);
                 if (read_file_ll(p, &crit) == 0 && crit > 0 && crit < 200000)
-                    ts->crit_c = (double)crit / 1000.0;
+                    crit_c = (double)crit / 1000.0;
 
-                if (ts->temp_c > s->temp_max_c) {
-                    s->temp_max_c = ts->temp_c;
-                    snprintf(s->temp_max_src, sizeof(s->temp_max_src), "%s", ts->label);
-                }
+                int prev_n = s->temp_count;
+                record_temp_sensor(s, full_lbl, name, lbl[0] ? lbl : name,
+                                   (double)mc / 1000.0, crit_c);
+                if (s->temp_count > prev_n && s->temps[prev_n].kind == TEMP_KIND_CPU)
+                    found_cpu_hwmon = 1;
             }
 
             /* Fans */
@@ -699,8 +827,9 @@ static void collect_thermal_and_fans(diag_snap_t *s, const diag_conf_t *c) {
         closedir(d);
     }
 
-    /* Fallback to thermal_zone* if no hwmon temperatures were found */
-    if (s->temp_count == 0) {
+    /* Also scan /sys/class/thermal/thermal_zone* whenever no CPU hwmon sensor was found
+       (fixes bare-metal hosts where hwmon only exposes nvme while x86_pkg_temp/acpitz is in thermal_zone!) */
+    if (!found_cpu_hwmon || s->temp_count == 0) {
         d = opendir("/sys/class/thermal");
         if (d) {
             struct dirent *de;
@@ -709,22 +838,86 @@ static void collect_thermal_and_fans(diag_snap_t *s, const diag_conf_t *c) {
                 char p[320], ztype[32] = "";
                 long long mc = 0;
                 snprintf(p, sizeof(p), "/sys/class/thermal/%.64s/temp", de->d_name);
-                if (read_file_ll(p, &mc) < 0 || mc < -40000 || mc > 200000) continue;
+                if (read_file_ll(p, &mc) < 0 || mc < -30000 || mc > 160000 || mc == 0) continue;
                 snprintf(p, sizeof(p), "/sys/class/thermal/%.64s/type", de->d_name);
                 if (read_file_str(p, ztype, sizeof(ztype)) < 0)
                     snprintf(ztype, sizeof(ztype), "%.31s", de->d_name);
+                if (match_substr_list(ztype, c->temp_ignore)) continue;
 
-                temp_sensor_t *ts = &s->temps[s->temp_count++];
-                snprintf(ts->label, sizeof(ts->label), "%s", ztype);
-                ts->temp_c = (double)mc / 1000.0;
-                ts->crit_c = 0.0;
-                if (ts->temp_c > s->temp_max_c) {
-                    s->temp_max_c = ts->temp_c;
-                    snprintf(s->temp_max_src, sizeof(s->temp_max_src), "%s", ts->label);
-                }
+                record_temp_sensor(s, ztype, ztype, ztype, (double)mc / 1000.0, 0.0);
             }
             closedir(d);
         }
+    }
+
+    if (s->temp_count > 1)
+        qsort(s->temps, (size_t)s->temp_count, sizeof(temp_sensor_t), cmp_temp_prio_desc);
+
+    /* Aggregate category leaders & smart primary temperature selection */
+    int best_cpu_idx = -1, best_cpu_prio = -1;
+    int best_non_disk_idx = -1;
+    int best_override_idx = -1;
+    int want_override = (c->temp_sensor[0] && strcasecmp(c->temp_sensor, "auto") != 0);
+
+    for (int i = 0; i < s->temp_count; i++) {
+        const temp_sensor_t *ts = &s->temps[i];
+        if (ts->temp_c > s->temp_max_c) {
+            s->temp_max_c = ts->temp_c;
+            snprintf(s->temp_max_src, sizeof(s->temp_max_src), "%s", ts->label);
+        }
+        if (ts->kind == TEMP_KIND_CPU) {
+            if (ts->priority > best_cpu_prio ||
+                (ts->priority == best_cpu_prio && ts->temp_c > s->temps[best_cpu_idx].temp_c)) {
+                best_cpu_prio = ts->priority;
+                best_cpu_idx = i;
+            }
+            if (ts->temp_c > s->temp_cpu_c) {
+                s->temp_cpu_c = ts->temp_c;
+                snprintf(s->temp_cpu_src, sizeof(s->temp_cpu_src), "%s", ts->label);
+            }
+        } else if (ts->kind == TEMP_KIND_GPU) {
+            if (ts->temp_c > s->temp_gpu_c) {
+                s->temp_gpu_c = ts->temp_c;
+                snprintf(s->temp_gpu_src, sizeof(s->temp_gpu_src), "%s", ts->label);
+            }
+        } else if (ts->kind == TEMP_KIND_DISK) {
+            if (ts->temp_c > s->temp_disk_c) {
+                s->temp_disk_c = ts->temp_c;
+                snprintf(s->temp_disk_src, sizeof(s->temp_disk_src), "%s", ts->label);
+            }
+        }
+        if (ts->kind != TEMP_KIND_DISK) {
+            if (best_non_disk_idx < 0 ||
+                ts->priority > s->temps[best_non_disk_idx].priority ||
+                (ts->priority == s->temps[best_non_disk_idx].priority &&
+                 ts->temp_c > s->temps[best_non_disk_idx].temp_c)) {
+                best_non_disk_idx = i;
+            }
+        }
+        if (want_override && best_override_idx < 0) {
+            if (strcasecmp(ts->label, c->temp_sensor) == 0 ||
+                strcasestr(ts->label, c->temp_sensor) != NULL) {
+                best_override_idx = i;
+            }
+        }
+    }
+
+    int primary_idx = -1;
+    if (best_override_idx >= 0) primary_idx = best_override_idx;
+    else if (best_cpu_idx >= 0) primary_idx = best_cpu_idx;
+    else if (best_non_disk_idx >= 0) primary_idx = best_non_disk_idx;
+    else if (s->temp_count > 0) {
+        /* fallback to hottest overall */
+        for (int i = 0; i < s->temp_count; i++) {
+            if (primary_idx < 0 || s->temps[i].temp_c > s->temps[primary_idx].temp_c)
+                primary_idx = i;
+        }
+    }
+
+    if (primary_idx >= 0) {
+        s->temp_primary_c    = s->temps[primary_idx].temp_c;
+        s->temp_primary_kind = s->temps[primary_idx].kind;
+        snprintf(s->temp_primary_src, sizeof(s->temp_primary_src), "%s", s->temps[primary_idx].label);
     }
 
     if (s->fan_count == 0) s->fan_min_rpm = -1;
@@ -1026,28 +1219,674 @@ static void collect_fds(diag_snap_t *s) {
     }
 }
 
+/* ── Global Block I/O (/proc/diskstats) ────────────────────────────────────── */
+
+typedef struct {
+    uint64_t rbytes;
+    uint64_t wbytes;
+    uint64_t io_ms_max;
+    int      disks;
+} disk_io_raw_t;
+
+static int is_whole_phys_disk(const char *dev) {
+    size_t l = strlen(dev);
+    if (l < 3) return 0;
+    if (strncmp(dev, "nvme", 4) == 0) {
+        /* nvme0n1 is whole disk; nvme0n1p1 is partition */
+        return (strchr(dev + 4, 'n') != NULL && strchr(dev + 4, 'p') == NULL);
+    }
+    if (strncmp(dev, "mmcblk", 6) == 0) {
+        return (strchr(dev + 6, 'p') == NULL && strstr(dev, "boot") == NULL && strstr(dev, "rpmb") == NULL);
+    }
+    if ((strncmp(dev, "sd", 2) == 0 || strncmp(dev, "vd", 2) == 0 ||
+         strncmp(dev, "hd", 2) == 0 || strncmp(dev, "xvd", 3) == 0) &&
+        !isdigit((unsigned char)dev[l - 1])) {
+        return 1;
+    }
+    return 0;
+}
+
+static int read_disk_io_raw(disk_io_raw_t *out) {
+    memset(out, 0, sizeof(*out));
+    FILE *fp = fopen("/proc/diskstats", "r");
+    if (!fp) return -1;
+    char line[384];
+    while (fgets(line, sizeof(line), fp)) {
+        unsigned int maj = 0, min = 0;
+        char dev[64] = "";
+        unsigned long long r_ios = 0, r_mer = 0, r_sec = 0, r_ms = 0;
+        unsigned long long w_ios = 0, w_mer = 0, w_sec = 0, w_ms = 0;
+        unsigned long long in_flt = 0, io_ms = 0;
+        int n = sscanf(line, " %u %u %63s %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu",
+                       &maj, &min, dev, &r_ios, &r_mer, &r_sec, &r_ms,
+                       &w_ios, &w_mer, &w_sec, &w_ms, &in_flt, &io_ms);
+        if (n < 13) continue;
+        if (!is_whole_phys_disk(dev)) continue;
+        out->rbytes += r_sec * 512ULL;
+        out->wbytes += w_sec * 512ULL;
+        if (io_ms > out->io_ms_max) out->io_ms_max = io_ms;
+        out->disks++;
+    }
+    fclose(fp);
+    return (out->disks > 0) ? 0 : -1;
+}
+
+static double calc_agg_pct(double cpu_pct, double io_pct) {
+    if (cpu_pct < 0.0) cpu_pct = 0.0;
+    if (io_pct < 0.0) io_pct = 0.0;
+    double hi = (cpu_pct > io_pct) ? cpu_pct : io_pct;
+    double lo = (cpu_pct > io_pct) ? io_pct : cpu_pct;
+    double v = hi + lo * 0.25;
+    if (v > 100.0) v = 100.0;
+    return v;
+}
+
+/* ── PR-200 Projects KPI Collector (cgroup2 + Docker + UID + ZFS statvfs) ──── */
+
+static int proj_find_or_add(diag_snap_t *s, const char *name, const char *state) {
+    if (!name || !name[0]) return -1;
+    for (int i = 0; i < s->proj_count; i++) {
+        if (strcmp(s->projs[i].name, name) == 0) {
+            /* Keep higher-priority runtime state: failed > up > stopped > unknown */
+            if (state && state[0]) {
+                if (strcmp(state, "failed") == 0 ||
+                    (strcmp(s->projs[i].state, "failed") != 0 && strcmp(state, "up") == 0) ||
+                    strcmp(s->projs[i].state, "unknown") == 0) {
+                    snprintf(s->projs[i].state, sizeof(s->projs[i].state), "%.15s", state);
+                }
+            }
+            return i;
+        }
+    }
+    if (s->proj_count >= DIAG_MAX_PROJS) return -1;
+    proj_kpi_t *pr = &s->projs[s->proj_count++];
+    memset(pr, 0, sizeof(*pr));
+    snprintf(pr->name, sizeof(pr->name), "%.47s", name);
+    snprintf(pr->state, sizeof(pr->state), "%.15s", (state && state[0]) ? state : "unknown");
+    pr->disk_used_mb = -1;
+    pr->disk_avail_mb = -1;
+    pr->disk_used_pct = -1;
+    return s->proj_count - 1;
+}
+
+static int read_cgroup_path_for_pid(int pid, char *out, size_t sz) {
+    char p[64];
+    snprintf(p, sizeof(p), "/proc/%d/cgroup", pid);
+    FILE *fp = fopen(p, "r");
+    if (!fp) return -1;
+    char line[384];
+    int ok = -1;
+    while (fgets(line, sizeof(line), fp)) {
+        if (strncmp(line, "0::", 3) == 0) {
+            char *rel = line + 3;
+            trim_ws(rel);
+            snprintf(out, sz, "%.*s", (int)(sz > 0 ? sz - 1 : 0), rel);
+            ok = 0;
+            break;
+        }
+    }
+    fclose(fp);
+    return ok;
+}
+
+static void add_cgroup_stats_to_proj(proj_kpi_t *pr, const char *cg_rel) {
+    char base[384], p[448];
+    snprintf(base, sizeof(base), "/sys/fs/cgroup%s", cg_rel);
+
+    /* CPU usage_usec */
+    snprintf(p, sizeof(p), "%s/cpu.stat", base);
+    FILE *fp = fopen(p, "r");
+    if (fp) {
+        char line[128];
+        while (fgets(line, sizeof(line), fp)) {
+            unsigned long long us = 0;
+            if (sscanf(line, "usage_usec %llu", &us) == 1) {
+                pr->cpu_usec += us;
+                break;
+            }
+        }
+        fclose(fp);
+    }
+
+    /* Block I/O rbytes + wbytes across all devices in io.stat */
+    snprintf(p, sizeof(p), "%s/io.stat", base);
+    fp = fopen(p, "r");
+    if (fp) {
+        char line[256];
+        while (fgets(line, sizeof(line), fp)) {
+            const char *rb = strstr(line, "rbytes=");
+            if (rb) pr->io_rbytes += strtoull(rb + 7, NULL, 10);
+            const char *wb = strstr(line, "wbytes=");
+            if (wb) pr->io_wbytes += strtoull(wb + 7, NULL, 10);
+        }
+        fclose(fp);
+    }
+
+    /* Memory current */
+    long long mv = 0;
+    snprintf(p, sizeof(p), "%s/memory.current", base);
+    if (read_file_ll(p, &mv) == 0 && mv > 0)
+        pr->mem_kb += (uint64_t)mv / 1024ULL;
+
+    /* PID count */
+    snprintf(p, sizeof(p), "%s/cgroup.procs", base);
+    fp = fopen(p, "r");
+    if (fp) {
+        char line[64];
+        while (fgets(line, sizeof(line), fp)) {
+            if (isdigit((unsigned char)line[0])) pr->pids++;
+        }
+        fclose(fp);
+    }
+}
+
+static int cmp_proj_name(const void *a, const void *b) {
+    return strcmp(((const proj_kpi_t *)a)->name, ((const proj_kpi_t *)b)->name);
+}
+
+static void collect_projects_disk(diag_snap_t *s) {
+    if (s->proj_count == 0) return;
+
+    typedef struct { char mnt[160]; char fst[32]; } mnt_rec_t;
+    mnt_rec_t mnts[128];
+    int nmnt = 0;
+
+    FILE *fp = fopen("/proc/mounts", "r");
+    if (!fp) return;
+    char line[512];
+    while (fgets(line, sizeof(line), fp) && nmnt < 128) {
+        char dev[128], mnt[160], fst[32];
+        if (sscanf(line, "%127s %159s %31s", dev, mnt, fst) != 3) continue;
+        if (strncmp(mnt, "/home/", 6) != 0) continue;
+        if (strcmp(fst, "tmpfs") == 0) continue;
+        snprintf(mnts[nmnt].mnt, sizeof(mnts[nmnt].mnt), "%s", mnt);
+        snprintf(mnts[nmnt].fst, sizeof(mnts[nmnt].fst), "%s", fst);
+        nmnt++;
+    }
+    fclose(fp);
+
+    for (int i = 0; i < s->proj_count; i++) {
+        proj_kpi_t *pr = &s->projs[i];
+        char prefix[96];
+        snprintf(prefix, sizeof(prefix), "/home/%s", pr->name);
+        size_t plen = strlen(prefix);
+
+        unsigned long long used_b = 0;
+        unsigned long long avail_b = 0;
+        int matched_ds = 0;
+
+        for (int m = 0; m < nmnt; m++) {
+            if (strncmp(mnts[m].mnt, prefix, plen) == 0 &&
+                (mnts[m].mnt[plen] == '\0' || mnts[m].mnt[plen] == '/')) {
+                struct statvfs vfs;
+                if (statvfs(mnts[m].mnt, &vfs) != 0 || vfs.f_blocks == 0) continue;
+                unsigned long long bsz = vfs.f_frsize ? vfs.f_frsize : vfs.f_bsize;
+                unsigned long long used = (vfs.f_blocks >= vfs.f_bfree)
+                    ? (unsigned long long)(vfs.f_blocks - vfs.f_bfree) * bsz : 0;
+                used_b += used;
+                if (strcmp(mnts[m].mnt, prefix) == 0 || matched_ds == 0) {
+                    avail_b = (unsigned long long)vfs.f_bavail * bsz;
+                }
+                matched_ds++;
+            }
+        }
+
+        if (matched_ds > 0) {
+            pr->disk_used_mb  = (long)(used_b / (1024ULL * 1024ULL));
+            pr->disk_avail_mb = (long)(avail_b / (1024ULL * 1024ULL));
+            unsigned long long tot = used_b + avail_b;
+            pr->disk_used_pct = (tot > 0) ? (int)((used_b * 100ULL) / tot) : 0;
+        }
+    }
+}
+
+static void collect_projects(diag_snap_t *s) {
+    /* 1. Discover from /home/<proj>/checkout (PR-200 convention) */
+    DIR *hd = opendir("/home");
+    if (hd) {
+        struct dirent *de;
+        while ((de = readdir(hd)) != NULL) {
+            if (de->d_name[0] == '.') continue;
+            char ck[256];
+            snprintf(ck, sizeof(ck), "/home/%.40s/checkout", de->d_name);
+            struct stat st;
+            if (stat(ck, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+
+            /* Check if any /run/club/project/<proj>_*.state exists */
+            char best_st[16] = "stopped";
+            int found_state = 0;
+            DIR *cd = opendir(ck);
+            if (cd) {
+                struct dirent *cde;
+                while ((cde = readdir(cd)) != NULL) {
+                    if (cde->d_name[0] == '.') continue;
+                    char ps[320], stp[256], sv[32];
+                    snprintf(ps, sizeof(ps), "%s/%.40s/prod.sh", ck, cde->d_name);
+                    if (access(ps, X_OK) != 0) continue;
+                    snprintf(stp, sizeof(stp), "/run/club/project/%.40s_%.40s.state",
+                             de->d_name, cde->d_name);
+                    if (read_file_str(stp, sv, sizeof(sv)) == 0 && sv[0]) {
+                        found_state = 1;
+                        if (strcmp(sv, "failed") == 0) snprintf(best_st, sizeof(best_st), "failed");
+                        else if (strcmp(best_st, "failed") != 0 && strcmp(sv, "up") == 0)
+                            snprintf(best_st, sizeof(best_st), "up");
+                        else if (!found_state)
+                            snprintf(best_st, sizeof(best_st), "%.15s", sv);
+                    }
+                }
+                closedir(cd);
+            }
+            proj_find_or_add(s, de->d_name, found_state ? best_st : "idle");
+        }
+        closedir(hd);
+    }
+
+    /* 2. Discover any additional projects from /run/club/project (.state files) */
+    DIR *rd = opendir("/run/club/project");
+    if (rd) {
+        struct dirent *de;
+        while ((de = readdir(rd)) != NULL) {
+            size_t l = strlen(de->d_name);
+            if (l <= 6 || strcmp(de->d_name + l - 6, ".state") != 0) continue;
+            char key[64], stbuf[32], full[256];
+            snprintf(key, sizeof(key), "%.*s", (int)(l - 6 < 63 ? l - 6 : 63), de->d_name);
+            snprintf(full, sizeof(full), "/run/club/project/%.128s", de->d_name);
+            if (read_file_str(full, stbuf, sizeof(stbuf)) < 0)
+                snprintf(stbuf, sizeof(stbuf), "unknown");
+
+            /* Map <proj>_<subproj> back to <proj> if /home/<proj> exists */
+            char pname[48];
+            snprintf(pname, sizeof(pname), "%.47s", key);
+            char *us = strchr(pname, '_');
+            if (us) {
+                char cand[48], hpath[96];
+                size_t cl = (size_t)(us - pname);
+                if (cl > 0 && cl < sizeof(cand)) {
+                    memcpy(cand, pname, cl);
+                    cand[cl] = '\0';
+                    snprintf(hpath, sizeof(hpath), "/home/%s", cand);
+                    struct stat st;
+                    if (stat(hpath, &st) == 0 && S_ISDIR(st.st_mode))
+                        snprintf(pname, sizeof(pname), "%s", cand);
+                }
+            }
+            proj_find_or_add(s, pname, stbuf);
+        }
+        closedir(rd);
+    }
+
+    if (s->proj_count > 1)
+        qsort(s->projs, (size_t)s->proj_count, sizeof(proj_kpi_t), cmp_proj_name);
+
+    if (s->proj_count == 0) return;
+
+    /* 3. Track seen container cgroups to avoid double-counting host UID scans */
+    char seen_cg[64][192];
+    int n_seen_cg = 0;
+
+    /* Map running Docker containers via /var/lib/docker/containers/<cid>/config.v2.json */
+    DIR *dd = opendir("/var/lib/docker/containers");
+    if (dd) {
+        char *jbuf = malloc(65536);
+        if (jbuf) {
+            struct dirent *de;
+            while ((de = readdir(dd)) != NULL) {
+                if (de->d_name[0] == '.') continue;
+                char jp[320];
+                snprintf(jp, sizeof(jp), "/var/lib/docker/containers/%.96s/config.v2.json", de->d_name);
+                int fd = open(jp, O_RDONLY);
+                if (fd < 0) continue;
+                ssize_t nr = read(fd, jbuf, 65535);
+                close(fd);
+                if (nr <= 0) continue;
+                jbuf[nr] = '\0';
+
+                if (!strstr(jbuf, "\"Running\":true")) continue;
+                const char *pp = strstr(jbuf, "\"Pid\":");
+                if (!pp) continue;
+                int cpid = atoi(pp + 6);
+                if (cpid <= 1) continue;
+
+                /* Extract container name if available */
+                char cname[64] = "";
+                const char *np = strstr(jbuf, "\"Name\":\"/");
+                if (np) {
+                    np += 9;
+                    size_t ci = 0;
+                    while (np[ci] && np[ci] != '"' && ci + 1 < sizeof(cname)) {
+                        cname[ci] = np[ci];
+                        ci++;
+                    }
+                    cname[ci] = '\0';
+                }
+
+                /* Match container against a PR-200 project */
+                int matched = -1;
+                for (int i = 0; i < s->proj_count; i++) {
+                    char needle1[96], needle2[96];
+                    snprintf(needle1, sizeof(needle1), "/home/%s/", s->projs[i].name);
+                    snprintf(needle2, sizeof(needle2), "/home/%s\"", s->projs[i].name);
+                    if (strstr(jbuf, needle1) || strstr(jbuf, needle2)) {
+                        matched = i;
+                        break;
+                    }
+                }
+                if (matched < 0 && cname[0]) {
+                    for (int i = 0; i < s->proj_count; i++) {
+                        size_t pl = strlen(s->projs[i].name);
+                        if (strncmp(cname, s->projs[i].name, pl) == 0 &&
+                            (cname[pl] == '\0' || cname[pl] == '-' || cname[pl] == '_' || cname[pl] == '.')) {
+                            matched = i;
+                            break;
+                        }
+                    }
+                }
+                if (matched < 0) continue;
+
+                char cg_rel[192];
+                if (read_cgroup_path_for_pid(cpid, cg_rel, sizeof(cg_rel)) != 0 || !cg_rel[0])
+                    continue;
+                int dup = 0;
+                for (int k = 0; k < n_seen_cg; k++) {
+                    if (strcmp(seen_cg[k], cg_rel) == 0) { dup = 1; break; }
+                }
+                if (dup) continue;
+                if (n_seen_cg < 64)
+                    snprintf(seen_cg[n_seen_cg++], sizeof(seen_cg[0]), "%s", cg_rel);
+
+                proj_kpi_t *pr = &s->projs[matched];
+                pr->containers++;
+                if (strcmp(pr->state, "idle") == 0 || strcmp(pr->state, "stopped") == 0 ||
+                    strcmp(pr->state, "unknown") == 0) {
+                    snprintf(pr->state, sizeof(pr->state), "up");
+                }
+                add_cgroup_stats_to_proj(pr, cg_rel);
+            }
+            free(jbuf);
+        }
+        closedir(dd);
+    }
+
+    /* 4. Include host processes owned by /home/<proj> UID (skipping already-counted container cgroups) */
+    uid_t proj_uids[DIAG_MAX_PROJS];
+    int any_uid = 0;
+    for (int i = 0; i < s->proj_count; i++) {
+        char hp[96];
+        struct stat st;
+        snprintf(hp, sizeof(hp), "/home/%s", s->projs[i].name);
+        if (stat(hp, &st) == 0 && st.st_uid >= 1000) {
+            proj_uids[i] = st.st_uid;
+            any_uid = 1;
+        } else {
+            proj_uids[i] = (uid_t)-1;
+        }
+    }
+
+    if (any_uid) {
+        long clk = sysconf(_SC_CLK_TCK);
+        if (clk <= 0) clk = 100;
+        long page_kb = sysconf(_SC_PAGESIZE) / 1024;
+        if (page_kb <= 0) page_kb = 4;
+
+        DIR *pd = opendir("/proc");
+        if (pd) {
+            struct dirent *de;
+            while ((de = readdir(pd)) != NULL) {
+                if (!isdigit((unsigned char)de->d_name[0])) continue;
+                int pid = atoi(de->d_name);
+                if (pid <= 1) continue;
+                char ppath[64];
+                struct stat pst;
+                snprintf(ppath, sizeof(ppath), "/proc/%d", pid);
+                if (stat(ppath, &pst) != 0) continue;
+
+                int matched = -1;
+                for (int i = 0; i < s->proj_count; i++) {
+                    if (proj_uids[i] != (uid_t)-1 && pst.st_uid == proj_uids[i]) {
+                        matched = i;
+                        break;
+                    }
+                }
+                if (matched < 0) continue;
+
+                /* Skip if this PID is already accounted via a container cgroup */
+                if (n_seen_cg > 0) {
+                    char cg_rel[192];
+                    if (read_cgroup_path_for_pid(pid, cg_rel, sizeof(cg_rel)) == 0) {
+                        int in_cg = 0;
+                        for (int k = 0; k < n_seen_cg; k++) {
+                            if (strcmp(seen_cg[k], cg_rel) == 0) { in_cg = 1; break; }
+                        }
+                        if (in_cg) continue;
+                    }
+                }
+
+                pid_sample_t ps;
+                if (read_proc_stat(pid, &ps, page_kb) == 0) {
+                    proj_kpi_t *pr = &s->projs[matched];
+                    pr->pids++;
+                    pr->cpu_usec += (ps.ticks * 1000000ULL) / (uint64_t)clk;
+                    pr->mem_kb   += ps.rss_kb;
+
+                    char iop[64];
+                    snprintf(iop, sizeof(iop), "/proc/%d/io", pid);
+                    FILE *iof = fopen(iop, "r");
+                    if (iof) {
+                        char iline[128];
+                        while (fgets(iline, sizeof(iline), iof)) {
+                            unsigned long long v = 0;
+                            if (sscanf(iline, "read_bytes: %llu", &v) == 1) pr->io_rbytes += v;
+                            else if (sscanf(iline, "write_bytes: %llu", &v) == 1) pr->io_wbytes += v;
+                        }
+                        fclose(iof);
+                    }
+                }
+            }
+            closedir(pd);
+        }
+    }
+
+    /* 5. Per-project disk usage via ZFS/dedicated mountpoints */
+    collect_projects_disk(s);
+}
+
+/* ── Persistent KPI delta & 1-minute EWMA state ────────────────────────────── */
+
+static void kpi_state_path(char *out, size_t sz) {
+    struct stat st;
+    if (stat("/run/club", &st) == 0 && S_ISDIR(st.st_mode) && access("/run/club", W_OK) == 0)
+        snprintf(out, sz, "/run/club/diag_kpi.state");
+    else
+        snprintf(out, sz, "/tmp/club-diag-%u.state", (unsigned)geteuid());
+}
+
+typedef struct {
+    char     name[48];
+    uint64_t cpu_usec;
+    uint64_t io_bytes;
+    double   cpu_1m;
+    double   io_1m_kbps;
+} prev_proj_kpi_t;
+
+static void apply_and_save_kpi_state(diag_snap_t *s, const cpu_ticks_t *ct_now, int has_ct,
+                                     const disk_io_raw_t *io_now, int has_io,
+                                     double mono_now) {
+    char path[128], tmp[144];
+    kpi_state_path(path, sizeof(path));
+    snprintf(tmp, sizeof(tmp), "%s.tmp.%d", path, (int)getpid());
+
+    double prev_mono = -1.0;
+    cpu_ticks_t prev_ct = {0};
+    disk_io_raw_t prev_io = {0};
+    double prev_cpu_1m = 0.0, prev_iou_1m = 0.0, prev_iokb_1m = 0.0;
+    int has_prev_sys = 0;
+
+    prev_proj_kpi_t pprojs[DIAG_MAX_PROJS];
+    int n_pprojs = 0;
+
+    FILE *fp = fopen(path, "r");
+    if (fp) {
+        char line[256];
+        while (fgets(line, sizeof(line), fp)) {
+            if (strncmp(line, "ts ", 3) == 0) {
+                sscanf(line + 3, "%lf", &prev_mono);
+            } else if (strncmp(line, "sys ", 4) == 0) {
+                unsigned long long ctot = 0, cid = 0, ciow = 0, ir = 0, iw = 0, ims = 0;
+                if (sscanf(line + 4, "%llu %llu %llu %llu %llu %llu %lf %lf %lf",
+                           &ctot, &cid, &ciow, &ir, &iw, &ims,
+                           &prev_cpu_1m, &prev_iou_1m, &prev_iokb_1m) == 9) {
+                    prev_ct.total = ctot; prev_ct.idle = cid; prev_ct.iowait = ciow;
+                    prev_io.rbytes = ir; prev_io.wbytes = iw; prev_io.io_ms_max = ims;
+                    has_prev_sys = 1;
+                }
+            } else if (strncmp(line, "proj ", 5) == 0 && n_pprojs < DIAG_MAX_PROJS) {
+                unsigned long long cu = 0, iob = 0;
+                prev_proj_kpi_t *pp = &pprojs[n_pprojs];
+                if (sscanf(line + 5, "%47s %llu %llu %lf %lf",
+                           pp->name, &cu, &iob, &pp->cpu_1m, &pp->io_1m_kbps) == 5) {
+                    pp->cpu_usec = cu;
+                    pp->io_bytes = iob;
+                    n_pprojs++;
+                }
+            }
+        }
+        fclose(fp);
+    }
+
+    double dt = (prev_mono > 0.0 && mono_now > prev_mono) ? (mono_now - prev_mono) : -1.0;
+    int usable_dt = (dt >= 0.3 && dt <= 180.0);
+    double alpha = usable_dt ? (dt / (60.0 + dt)) : 1.0;
+
+    if (usable_dt && has_prev_sys) {
+        if (!s->cpu_sampled && has_ct && ct_now->total > prev_ct.total) {
+            uint64_t dtc = ct_now->total - prev_ct.total;
+            uint64_t di = (ct_now->idle >= prev_ct.idle) ? (ct_now->idle - prev_ct.idle) : 0;
+            uint64_t dw = (ct_now->iowait >= prev_ct.iowait) ? (ct_now->iowait - prev_ct.iowait) : 0;
+            s->cpu_pct = 100.0 * (double)(dtc - di) / (double)dtc;
+            s->cpu_iowait_pct = 100.0 * (double)dw / (double)dtc;
+            s->cpu_sampled = 1;
+        }
+        if (!s->io_sampled && has_io) {
+            uint64_t dr = (io_now->rbytes >= prev_io.rbytes) ? (io_now->rbytes - prev_io.rbytes) : 0;
+            uint64_t dw = (io_now->wbytes >= prev_io.wbytes) ? (io_now->wbytes - prev_io.wbytes) : 0;
+            uint64_t dms = (io_now->io_ms_max >= prev_io.io_ms_max) ? (io_now->io_ms_max - prev_io.io_ms_max) : 0;
+            s->io_read_kbps  = ((double)dr / 1024.0) / dt;
+            s->io_write_kbps = ((double)dw / 1024.0) / dt;
+            s->io_util_pct   = ((double)dms / (dt * 1000.0)) * 100.0;
+            if (s->io_util_pct > 100.0) s->io_util_pct = 100.0;
+            s->io_sampled = 1;
+        }
+        double live_iokb = s->io_read_kbps + s->io_write_kbps;
+        s->cpu_1m_pct     = prev_cpu_1m  + alpha * (s->cpu_pct - prev_cpu_1m);
+        s->io_1m_util_pct = prev_iou_1m  + alpha * (s->io_util_pct - prev_iou_1m);
+        s->io_1m_kbps     = prev_iokb_1m + alpha * (live_iokb - prev_iokb_1m);
+        s->kpi_1m_valid   = 1;
+    } else {
+        s->cpu_1m_pct     = s->cpu_pct;
+        s->io_1m_util_pct = s->io_util_pct;
+        s->io_1m_kbps     = s->io_read_kbps + s->io_write_kbps;
+        s->kpi_1m_valid   = (s->cpu_sampled || s->io_sampled) ? 1 : 0;
+    }
+
+    s->agg_live_pct = calc_agg_pct(s->cpu_pct, s->io_util_pct);
+    s->agg_1m_pct   = calc_agg_pct(s->cpu_1m_pct, s->io_1m_util_pct);
+
+    /* Per-project live & 1m EWMA */
+    double ncpus = (s->cpus_online > 0) ? (double)s->cpus_online : 1.0;
+    for (int i = 0; i < s->proj_count; i++) {
+        proj_kpi_t *pr = &s->projs[i];
+        uint64_t cur_iob = pr->io_rbytes + pr->io_wbytes;
+        const prev_proj_kpi_t *pp = NULL;
+        for (int j = 0; j < n_pprojs; j++) {
+            if (strcmp(pprojs[j].name, pr->name) == 0) { pp = &pprojs[j]; break; }
+        }
+        if (usable_dt && pp) {
+            if (!pr->live_valid) {
+                uint64_t dcu = (pr->cpu_usec >= pp->cpu_usec) ? (pr->cpu_usec - pp->cpu_usec) : 0;
+                uint64_t dio = (cur_iob >= pp->io_bytes) ? (cur_iob - pp->io_bytes) : 0;
+                pr->cpu_pct = ((double)dcu / (dt * 1e6 * ncpus)) * 100.0;
+                if (pr->cpu_pct > 100.0) pr->cpu_pct = 100.0;
+                pr->io_kbps = ((double)dio / 1024.0) / dt;
+                pr->live_valid = 1;
+            }
+            pr->cpu_1m_pct = pp->cpu_1m + alpha * (pr->cpu_pct - pp->cpu_1m);
+            pr->io_1m_kbps = pp->io_1m_kbps + alpha * (pr->io_kbps - pp->io_1m_kbps);
+            pr->m1_valid = 1;
+        } else {
+            pr->cpu_1m_pct = pr->cpu_pct;
+            pr->io_1m_kbps = pr->io_kbps;
+            pr->m1_valid = pr->live_valid;
+        }
+    }
+
+    /* Persist state if >= 0.4s elapsed or no previous state existed */
+    if (!has_prev_sys || dt < 0.0 || dt >= 0.4) {
+        FILE *wf = fopen(tmp, "w");
+        if (wf) {
+            fprintf(wf, "ts %.3f\n", mono_now);
+            fprintf(wf, "sys %llu %llu %llu %llu %llu %llu %.3f %.3f %.3f\n",
+                    (unsigned long long)(has_ct ? ct_now->total : 0),
+                    (unsigned long long)(has_ct ? ct_now->idle : 0),
+                    (unsigned long long)(has_ct ? ct_now->iowait : 0),
+                    (unsigned long long)(has_io ? io_now->rbytes : 0),
+                    (unsigned long long)(has_io ? io_now->wbytes : 0),
+                    (unsigned long long)(has_io ? io_now->io_ms_max : 0),
+                    s->cpu_1m_pct, s->io_1m_util_pct, s->io_1m_kbps);
+            for (int i = 0; i < s->proj_count; i++) {
+                const proj_kpi_t *pr = &s->projs[i];
+                fprintf(wf, "proj %s %llu %llu %.3f %.3f\n",
+                        pr->name,
+                        (unsigned long long)pr->cpu_usec,
+                        (unsigned long long)(pr->io_rbytes + pr->io_wbytes),
+                        pr->cpu_1m_pct, pr->io_1m_kbps);
+            }
+            fclose(wf);
+            if (rename(tmp, path) != 0) unlink(tmp);
+        }
+    }
+}
+
 /* ── Main collector orchestrator ───────────────────────────────────────────── */
 
 int diag_collect(diag_snap_t *s, const diag_conf_t *c, int sample_ms, int want_procs) {
     memset(s, 0, sizeof(*s));
-    s->rapl_power_w = -1.0;
-    s->power_total_w = -1.0;
-    s->temp_max_c = -999.0;
-    s->ac_present = -1;
-    s->ntp_synced = -1;
+    s->rapl_power_w   = -1.0;
+    s->power_total_w  = -1.0;
+    s->temp_primary_c = -999.0;
+    s->temp_cpu_c     = -999.0;
+    s->temp_gpu_c     = -999.0;
+    s->temp_disk_c    = -999.0;
+    s->temp_max_c     = -999.0;
+    s->ac_present     = -1;
+    s->ntp_synced     = -1;
 
     cpu_ticks_t ct0 = {0}, ct1 = {0};
+    disk_io_raw_t io0 = {0}, io1 = {0};
     uint64_t rapl0 = 0, rapl1 = 0;
-    int has_ct0 = 0, has_rapl0 = 0;
+    int has_ct0 = 0, has_ct1 = 0, has_io0 = 0, has_io1 = 0, has_rapl0 = 0;
     pid_sample_t *p0 = NULL, *p1 = NULL;
     size_t n0 = 0, n1 = 0;
 
+    typedef struct { char name[48]; uint64_t cpu_usec; uint64_t io_bytes; } p0_snap_t;
+    p0_snap_t proj0[DIAG_MAX_PROJS];
+    int n_proj0 = 0;
+
     struct timespec ts0 = {0}, ts1 = {0};
+    clock_gettime(CLOCK_MONOTONIC, &ts0);
     if (sample_ms > 0) {
-        clock_gettime(CLOCK_MONOTONIC, &ts0);
         has_ct0 = (read_cpu_ticks(&ct0) == 0);
+        has_io0 = (read_disk_io_raw(&io0) == 0);
         has_rapl0 = (read_rapl_uj(&rapl0) == 0);
         if (want_procs) n0 = scan_all_procs(&p0);
+        /* Early project counter snapshot for immediate live delta when sample_ms > 0 */
+        collect_projects(s);
+        n_proj0 = s->proj_count;
+        for (int i = 0; i < n_proj0; i++) {
+            snprintf(proj0[i].name, sizeof(proj0[i].name), "%s", s->projs[i].name);
+            proj0[i].cpu_usec = s->projs[i].cpu_usec;
+            proj0[i].io_bytes = s->projs[i].io_rbytes + s->projs[i].io_wbytes;
+        }
+        s->proj_count = 0;
     }
 
     collect_meta_and_kernel(s);
@@ -1074,7 +1913,8 @@ int diag_collect(diag_snap_t *s, const diag_conf_t *c, int sample_ms, int want_p
         double dt_sec = (double)(ts1.tv_sec - ts0.tv_sec) +
                         (double)(ts1.tv_nsec - ts0.tv_nsec) / 1e9;
 
-        if (has_ct0 && read_cpu_ticks(&ct1) == 0 && ct1.total > ct0.total) {
+        has_ct1 = (read_cpu_ticks(&ct1) == 0);
+        if (has_ct0 && has_ct1 && ct1.total > ct0.total) {
             uint64_t dt = ct1.total - ct0.total;
             uint64_t di = (ct1.idle >= ct0.idle) ? (ct1.idle - ct0.idle) : 0;
             uint64_t dw = (ct1.iowait >= ct0.iowait) ? (ct1.iowait - ct0.iowait) : 0;
@@ -1082,10 +1922,49 @@ int diag_collect(diag_snap_t *s, const diag_conf_t *c, int sample_ms, int want_p
             s->cpu_iowait_pct = 100.0 * (double)dw / (double)dt;
             s->cpu_sampled = 1;
         }
+        has_io1 = (read_disk_io_raw(&io1) == 0);
+        if (has_io0 && has_io1 && dt_sec > 0.01) {
+            uint64_t dr = (io1.rbytes >= io0.rbytes) ? (io1.rbytes - io0.rbytes) : 0;
+            uint64_t dw = (io1.wbytes >= io0.wbytes) ? (io1.wbytes - io0.wbytes) : 0;
+            uint64_t dms = (io1.io_ms_max >= io0.io_ms_max) ? (io1.io_ms_max - io0.io_ms_max) : 0;
+            s->io_read_kbps  = ((double)dr / 1024.0) / dt_sec;
+            s->io_write_kbps = ((double)dw / 1024.0) / dt_sec;
+            s->io_util_pct   = ((double)dms / (dt_sec * 1000.0)) * 100.0;
+            if (s->io_util_pct > 100.0) s->io_util_pct = 100.0;
+            s->io_sampled = 1;
+        }
         if (has_rapl0 && read_rapl_uj(&rapl1) == 0 && dt_sec > 0.01 && rapl1 >= rapl0) {
             s->rapl_power_w = ((double)(rapl1 - rapl0) / 1e6) / dt_sec;
         }
+
+        collect_projects(s);
+        if (dt_sec > 0.01 && n_proj0 > 0) {
+            double ncpus = (s->cpus_online > 0) ? (double)s->cpus_online : 1.0;
+            for (int i = 0; i < s->proj_count; i++) {
+                proj_kpi_t *pr = &s->projs[i];
+                for (int j = 0; j < n_proj0; j++) {
+                    if (strcmp(proj0[j].name, pr->name) == 0) {
+                        uint64_t dcu = (pr->cpu_usec >= proj0[j].cpu_usec) ? (pr->cpu_usec - proj0[j].cpu_usec) : 0;
+                        uint64_t cur_iob = pr->io_rbytes + pr->io_wbytes;
+                        uint64_t dio = (cur_iob >= proj0[j].io_bytes) ? (cur_iob - proj0[j].io_bytes) : 0;
+                        pr->cpu_pct = ((double)dcu / (dt_sec * 1e6 * ncpus)) * 100.0;
+                        if (pr->cpu_pct > 100.0) pr->cpu_pct = 100.0;
+                        pr->io_kbps = ((double)dio / 1024.0) / dt_sec;
+                        pr->live_valid = 1;
+                        break;
+                    }
+                }
+            }
+        }
+    } else {
+        clock_gettime(CLOCK_MONOTONIC, &ts1);
+        has_ct1 = (read_cpu_ticks(&ct1) == 0);
+        has_io1 = (read_disk_io_raw(&io1) == 0);
+        collect_projects(s);
     }
+
+    double mono_now = (double)ts1.tv_sec + (double)ts1.tv_nsec / 1e9;
+    apply_and_save_kpi_state(s, &ct1, has_ct1, &io1, has_io1, mono_now);
 
     /* Collect power after RAPL so fallback works cleanly */
     collect_power(s);
@@ -1236,14 +2115,30 @@ void diag_evaluate(diag_snap_t *s, const diag_conf_t *c) {
         }
     }
 
-    /* 5. Thermal */
-    if (s->temp_count > 0) {
-        if (s->temp_max_c >= (double)c->temp_crit_c) {
-            snprintf(msg, sizeof(msg), "temperatura critica %.1fC (%s)", s->temp_max_c, s->temp_max_src);
+    /* 5. Thermal (evaluate primary CPU/SoC sensor + storage/NVMe separately) */
+    if (s->temp_count > 0 && s->temp_primary_c > -99.0) {
+        if (s->temp_primary_c >= (double)c->temp_crit_c) {
+            snprintf(msg, sizeof(msg), "temperatura critica %.1fC (%s)", s->temp_primary_c, s->temp_primary_src);
             add_issue(s, &s->sev_thermal, "thermal", SEV_FAIL, msg);
-        } else if (s->temp_max_c >= (double)c->temp_warn_c) {
-            snprintf(msg, sizeof(msg), "temperatura alta %.1fC (%s)", s->temp_max_c, s->temp_max_src);
+        } else if (s->temp_primary_c >= (double)c->temp_warn_c) {
+            snprintf(msg, sizeof(msg), "temperatura alta %.1fC (%s)", s->temp_primary_c, s->temp_primary_src);
             add_issue(s, &s->sev_thermal, "thermal", SEV_WARN, msg);
+        }
+        /* Also check NVMe/storage sensors against hardware crit or 70/80C */
+        for (int i = 0; i < s->temp_count; i++) {
+            const temp_sensor_t *ts = &s->temps[i];
+            if (strcmp(ts->label, s->temp_primary_src) == 0) continue;
+            double crit = (ts->crit_c > 30.0) ? ts->crit_c : (ts->kind == TEMP_KIND_DISK ? 80.0 : (double)c->temp_crit_c);
+            double warn = (ts->kind == TEMP_KIND_DISK) ? (crit - 10.0) : (double)c->temp_warn_c;
+            if (ts->temp_c >= crit) {
+                snprintf(msg, sizeof(msg), "sensor %s critico %.1fC (>=%.0fC)", ts->label, ts->temp_c, crit);
+                add_issue(s, &s->sev_thermal, "thermal", SEV_FAIL, msg);
+                break;
+            } else if (ts->temp_c >= warn) {
+                snprintf(msg, sizeof(msg), "sensor %s alto %.1fC (>=%.0fC)", ts->label, ts->temp_c, warn);
+                add_issue(s, &s->sev_thermal, "thermal", SEV_WARN, msg);
+                break;
+            }
         }
     }
 
@@ -1252,8 +2147,8 @@ void diag_evaluate(diag_snap_t *s, const diag_conf_t *c) {
         snprintf(msg, sizeof(msg), "ventiladores detectados=%d < esperado=%d", s->fan_count, c->expect_fans_min);
         add_issue(s, &s->sev_fan, "fan", SEV_FAIL, msg);
     }
-    if (s->fan_count > 0 && s->fan_max_rpm == 0 && s->temp_max_c >= 65.0) {
-        snprintf(msg, sizeof(msg), "ventiladores a 0 RPM con temperatura %.1fC", s->temp_max_c);
+    if (s->fan_count > 0 && s->fan_max_rpm == 0 && s->temp_primary_c >= 65.0) {
+        snprintf(msg, sizeof(msg), "ventiladores a 0 RPM con temperatura %.1fC (%s)", s->temp_primary_c, s->temp_primary_src);
         add_issue(s, &s->sev_fan, "fan", SEV_FAIL, msg);
     }
 
@@ -1334,6 +2229,15 @@ void diag_evaluate(diag_snap_t *s, const diag_conf_t *c) {
             snprintf(msg, sizeof(msg), "servicio %s sufrio OOM (%llu kills)",
                      s->svcs[i].name, (unsigned long long)s->svcs[i].oom_kills);
             add_issue(s, &s->sev_proc, "proc", SEV_WARN, msg);
+        }
+    }
+
+    /* 12. PR-200 Projects */
+    for (int i = 0; i < s->proj_count; i++) {
+        const proj_kpi_t *pr = &s->projs[i];
+        if (strcmp(pr->state, "failed") == 0) {
+            snprintf(msg, sizeof(msg), "proyecto PR-200 '%s' en estado failed", pr->name);
+            add_issue(s, &s->sev_proj, "project", SEV_FAIL, msg);
         }
     }
 }

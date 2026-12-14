@@ -12,6 +12,8 @@ typedef enum {
     MODE_COMPACT,
     MODE_LOG,
     MODE_TOP,
+    MODE_SENSORS,
+    MODE_PROJECTS,
     MODE_REPORT
 } run_mode_t;
 
@@ -29,9 +31,12 @@ static void usage(const char *prog) {
     printf("  --env               Salida KEY=VALUE para /run/club/diag.env (rapido por defecto)\n");
     printf("  --compact           Resumen denso para /var/club/error/*.report\n");
     printf("  --log               1 linea logfmt para /var/log/club/metrics.log\n");
-    printf("  --top               Servicios cgroup2 (/sys/fs/cgroup/club) + Top CPU/RAM + D/Z\n");
+    printf("  --top               Servicios cgroup2 + Proyectos PR-200 + Top CPU/RAM + D/Z\n");
+    printf("  --projects          KPIs live/1m de CPU, I/O, RAM y disco por proyecto PR-200 y general\n");
+    printf("  --sensors           Lista todos los sensores termicos (CPU/GPU/DISK) y el primario activo\n");
+    printf("  --temp-sensor <id>  Fuerza sensor termico primario (o 'auto') para esta ejecucion\n");
     printf("  --report [horas]    Informe historico min/avg/p95/max (defecto: 24h)\n");
-    printf("  --watch [seg]       Refresco periodico en pantalla (humano o --top, defecto: 2s)\n");
+    printf("  --watch [seg]       Refresco periodico en pantalla (humano, --top o --projects, defecto: 2s)\n");
     printf("  --fast              Sin ventana de muestreo (<5ms, ideal para boot)\n");
     printf("  --sample-ms <ms>    Ventana de muestreo CPU/RAPL en ms (defecto: 150)\n");
     printf("  -c, --conf <ruta>   Contrato de hardware (defecto: /etc/club/local/diag.conf)\n");
@@ -50,6 +55,7 @@ int main(int argc, char **argv) {
 
     const char *conf_path = getenv("CLUB_DIAG_CONF");
     if (!conf_path || !conf_path[0]) conf_path = "/etc/club/local/diag.conf";
+    const char *temp_sensor_cli = NULL;
 
     const char *club_log = getenv("CLUB_LOG");
     const char *club_var = getenv("CLUB_VAR");
@@ -78,6 +84,12 @@ int main(int argc, char **argv) {
             mode = MODE_LOG;
         } else if (strcmp(a, "--top") == 0) {
             mode = MODE_TOP;
+        } else if (strcmp(a, "--sensors") == 0) {
+            mode = MODE_SENSORS;
+        } else if (strcmp(a, "--projects") == 0) {
+            mode = MODE_PROJECTS;
+        } else if (strcmp(a, "--temp-sensor") == 0 && i + 1 < argc) {
+            temp_sensor_cli = argv[++i];
         } else if (strcmp(a, "--check") == 0) {
             mode = MODE_HUMAN;
         } else if (strcmp(a, "--report") == 0) {
@@ -117,10 +129,13 @@ int main(int argc, char **argv) {
     diag_conf_t conf;
     diag_conf_defaults(&conf);
     diag_conf_load(&conf, conf_path);
+    if (temp_sensor_cli && temp_sensor_cli[0]) {
+        snprintf(conf.temp_sensor, sizeof(conf.temp_sensor), "%s", temp_sensor_cli);
+    }
 
     if (sample_ms < 0) {
-        if (mode == MODE_ENV || mode == MODE_COMPACT) sample_ms = 0;
-        else if (mode == MODE_TOP) sample_ms = 250;
+        if (mode == MODE_ENV || mode == MODE_COMPACT || mode == MODE_SENSORS) sample_ms = 0;
+        else if (mode == MODE_TOP || mode == MODE_PROJECTS) sample_ms = 250;
         else sample_ms = 150;
     }
 
@@ -135,6 +150,8 @@ int main(int argc, char **argv) {
             diag_evaluate(&snap, &conf);
             if (isatty(STDOUT_FILENO)) printf("\033[2J\033[H");
             if (mode == MODE_TOP) diag_print_top(&snap, color);
+            else if (mode == MODE_PROJECTS) diag_print_projects(&snap, color);
+            else if (mode == MODE_SENSORS) diag_print_sensors(&snap, color);
             else diag_print_human(&snap, color);
             fflush(stdout);
             for (int t = 0; t < watch_sec && !g_stop; t++) sleep(1);
@@ -147,12 +164,14 @@ int main(int argc, char **argv) {
     diag_evaluate(&snap, &conf);
 
     switch (mode) {
-        case MODE_HUMAN:   diag_print_human(&snap, color); break;
-        case MODE_ENV:     diag_print_env(&snap); break;
-        case MODE_COMPACT: diag_print_compact(&snap); break;
-        case MODE_LOG:     diag_print_log(&snap); break;
-        case MODE_TOP:     diag_print_top(&snap, color); break;
-        case MODE_REPORT:  break;
+        case MODE_HUMAN:    diag_print_human(&snap, color); break;
+        case MODE_ENV:      diag_print_env(&snap); break;
+        case MODE_COMPACT:  diag_print_compact(&snap); break;
+        case MODE_LOG:      diag_print_log(&snap); break;
+        case MODE_TOP:      diag_print_top(&snap, color); break;
+        case MODE_SENSORS:  diag_print_sensors(&snap, color); break;
+        case MODE_PROJECTS: diag_print_projects(&snap, color); break;
+        case MODE_REPORT:   break;
     }
 
     return (int)snap.overall;

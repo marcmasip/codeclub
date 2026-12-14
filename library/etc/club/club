@@ -11,8 +11,10 @@ club_load_conf
 usage() {
     printf "Uso: club <comando> [argumento]\n"
     printf "  club status [unidad]        Estado global del host, etapas, servicios y proyectos\n"
-    printf "  club diag [last|flags...]   Diagnóstico vivo (club-diag) o último arranque (last)\n"
-    printf "  club top [--watch [seg]]    Servicios cgroup2 + Top CPU/RAM + procesos D/Z\n"
+    printf "  club diag [last|flags...]   Diagnóstico vivo (club-diag: --sensors, --projects, --watch)\n"
+    printf "  club top [--watch [seg]]    Servicios cgroup2 + Proyectos PR-200 + Top CPU/RAM + D/Z\n"
+    printf "  club projects [--watch [s]] KPIs live/1m de CPU, I/O, RAM y disco por proyecto PR-200\n"
+    printf "  club sensors                Lista sensores térmicos disponibles y el primario activo\n"
     printf "  club report [horas]         Informe histórico min/avg/p95/max (defecto: 24h)\n"
     printf "  club metrics [now|N]        Registra muestra ahora o lista últimas N líneas\n"
     printf "  club errors [clear]         Lista reportes en /var/club/error/ (o los limpia)\n"
@@ -166,6 +168,24 @@ case "$_cmd" in
         shift 1
         if command -v club-diag >/dev/null 2>&1; then
             CLUB_DIAG_CONF="${CLUB_DIAG_CONF:-$CLUB_ETC/local/diag.conf}" club-diag --top "$@"
+        else
+            say_err "club-diag no está instalado" "compila/instala desde library/develop/club-diag"
+            exit 1
+        fi
+        ;;
+    projects)
+        shift 1
+        if command -v club-diag >/dev/null 2>&1; then
+            CLUB_DIAG_CONF="${CLUB_DIAG_CONF:-$CLUB_ETC/local/diag.conf}" club-diag --projects "$@"
+        else
+            say_err "club-diag no está instalado" "compila/instala desde library/develop/club-diag"
+            exit 1
+        fi
+        ;;
+    sensors)
+        shift 1
+        if command -v club-diag >/dev/null 2>&1; then
+            CLUB_DIAG_CONF="${CLUB_DIAG_CONF:-$CLUB_ETC/local/diag.conf}" club-diag --sensors "$@"
         else
             say_err "club-diag no está instalado" "compila/instala desde library/develop/club-diag"
             exit 1

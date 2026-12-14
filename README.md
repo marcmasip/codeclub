@@ -25,7 +25,7 @@ An attempt to build **just enough operating system** to support modest desktop, 
 | ⚗️ **[Desktop](desktop/README.md)** | Full build lab: milestone chapters (`stage1` → `stage2` → `core` → `boot` → `dev` → `xorg`/`media`/`gui` + `server`/`hw`/`extra`), OverlayFS packaging, kernels, and QEMU testing. | `desktop/prepare.sh`, `desktop/install.sh` |
 | 🌐 **[Server Edition](server/README.md)** | Minimal bare-metal host for containers & services: binary-picked from Desktop (`BusyBox`, `ZFS`, `Git`, `Docker`) with ZFS datasets, A/B slots, and PR-200 lifecycle. | `server/build.sh`, `server/test.sh` |
 | 🔌 **`library/etc/club/`** | Unified POSIX `/bin/sh` init system (**PR-200**): ordered boot, daemon supervision, runtime observability (`/run/club` + `/var/club`), native `logrotate`, and `/sbin/club` CLI. | `library/etc/club/init`, `/sbin/club` |
-| 🛠️ **`library/develop/`** | Live workbench for homegrown C utilities (`club-diag`, `club-term`, `club-watch`) and temporary source forks turned into reusable patches. | `library/develop/` |
+| 🛠️ **`library/develop/`** | Live workbench for homegrown C utilities (`club-diag`, `club-term`, `club-xterm`, `club-watch`) and temporary source forks turned into reusable patches. | `library/develop/` |
 | 📦 **`library/release/`** | Structured public release tree holding base snapshots, versioned packages, prebuilt kernels, and patches, ready to consume locally or serve statically. | `library/release/3/{base,package}` |
 
 ---
@@ -40,6 +40,21 @@ An attempt to build **just enough operating system** to support modest desktop, 
 ---
 
 ## Highlights & New Subprojects
+
+### `club-xterm`: A ~156 KB GPU X11 Terminal
+
+Opening a shell shouldn't feel like booting a browser engine. Built as the native X11 companion to `club-term`, [`club-xterm`](library/develop/club-xterm/README.md) strips away every layer that doesn't earn its keep, pushes the grid straight to OpenGL ES 3.0, and stays small enough to read in an afternoon and recompile in **under a second**:
+
+- **Pure C11, minimal runtime deps:** ~156 KB binary linking only `libX11`, `libEGL`, `libGLESv2`, and `libm` (zero GTK, Qt, FreeType, or HarfBuzz at runtime)
+- **3 GPU draw calls per frame:** a single-call `GL_RGBA32UI` cell-grid fragment shader renders text, Bold, Italic, Undercurl, Overline, and 1,273 color emojis from offline-baked `.catlas` textures
+- **Shared-VRAM auto-daemon:** one process and one `EGLContext` serve every window (`~2 ms` sibling handoff), sharing font atlases and ref-counted backgrounds
+- **Procedural GLSL & streaming GIF backdrops + native GPU HUD:** 4 built-in shaders (`nebula`, `aurora`, `grid`, `matrix`), long GIFs streamed in ~2 MB VRAM, and a right-click HUD menu with automatic mnemonic shortcuts
+
+<p align="center">
+  <img src="library/media/club-xterm-helpnice.png" alt="club-xterm running --helpnice over the procedural grid shader with the GPU HUD context menu open" width="760" />
+</p>
+
+---
 
 ### PR-200: The Joke Hits the Bare Metal
 

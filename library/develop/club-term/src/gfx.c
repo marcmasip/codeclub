@@ -229,6 +229,240 @@ void gfx_draw_gauge(surface_t *s, int x, int y, int w, int h, int pct, uint32_t 
     }
 }
 
+/* ── 32px Classic Analog Needle Meter (zero-libm integer pixel art) ───────── */
+
+static int sin_deg_q8(int deg) {
+    /* Quarter-wave sin(0..90 deg) * 256 */
+    static const uint16_t q[91] = {
+          0,   4,   9,  13,  18,  22,  27,  31,  36,  40,
+         44,  49,  53,  58,  62,  66,  71,  75,  79,  83,
+         88,  92,  96, 100, 104, 108, 112, 116, 120, 124,
+        128, 132, 136, 139, 143, 147, 150, 154, 158, 161,
+        165, 168, 171, 175, 178, 181, 184, 187, 190, 193,
+        196, 199, 202, 204, 207, 210, 212, 215, 217, 219,
+        222, 224, 226, 228, 230, 232, 234, 236, 237, 239,
+        241, 242, 243, 245, 246, 247, 248, 249, 250, 251,
+        252, 253, 254, 254, 255, 255, 255, 256, 256, 256,
+        256
+    };
+    deg %= 360;
+    if (deg < 0) deg += 360;
+    if (deg <= 90)  return (int)q[deg];
+    if (deg <= 180) return (int)q[180 - deg];
+    if (deg <= 270) return -(int)q[deg - 180];
+    return -(int)q[360 - deg];
+}
+
+static int cos_deg_q8(int deg) {
+    return sin_deg_q8(deg + 90);
+}
+
+static void draw_line_b(surface_t *s, int x0, int y0, int x1, int y1, uint32_t col) {
+    int dx = x1 - x0; if (dx < 0) dx = -dx;
+    int dy = y1 - y0; if (dy < 0) dy = -dy;
+    int sx = (x0 < x1) ? 1 : -1;
+    int sy = (y0 < y1) ? 1 : -1;
+    int err = dx - dy;
+    for (;;) {
+        put_px(s, x0, y0, col);
+        if (x0 == x1 && y0 == y1) break;
+        int e2 = err * 2;
+        if (e2 > -dy) { err -= dy; x0 += sx; }
+        if (e2 <  dx) { err += dx; y0 += sy; }
+    }
+}
+
+/* Tiny 3x5 pixel-art glyph for dial tags (A-Z, 0-9, '/') */
+static void draw_micro_char(surface_t *s, int x, int y, char c, uint32_t col) {
+    if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+    uint16_t bits = 0; /* 5 rows of 3 bits (MSB = top-left) */
+    switch (c) {
+        case 'A': bits = 0x2F7Du; break; /* 010 101 111 101 101 -> wait, encode cleanly below */
+        default: break;
+    }
+    (void)bits;
+    static const uint8_t rows_a[5] = {2,5,7,5,5};
+    static const uint8_t rows_c[5] = {3,4,4,4,3};
+    static const uint8_t rows_d[5] = {6,5,5,5,6};
+    static const uint8_t rows_g[5] = {3,4,5,5,3};
+    static const uint8_t rows_i[5] = {7,2,2,2,7};
+    static const uint8_t rows_k[5] = {5,5,6,5,5};
+    static const uint8_t rows_m[5] = {5,7,5,5,5};
+    static const uint8_t rows_o[5] = {2,5,5,5,2};
+    static const uint8_t rows_p[5] = {6,5,6,4,4};
+    static const uint8_t rows_r[5] = {6,5,6,5,5};
+    static const uint8_t rows_s[5] = {3,4,2,1,6};
+    static const uint8_t rows_t[5] = {7,2,2,2,2};
+    static const uint8_t rows_u[5] = {5,5,5,5,7};
+    static const uint8_t rows_y[5] = {5,5,2,2,2};
+    static const uint8_t rows_sl[5]= {1,1,2,4,4};
+    static const uint8_t rows_0[5] = {7,5,5,5,7};
+    static const uint8_t rows_1[5] = {2,6,2,2,7};
+    static const uint8_t rows_2[5] = {6,1,2,4,7};
+    static const uint8_t rows_3[5] = {6,1,2,1,6};
+    static const uint8_t rows_4[5] = {5,5,7,1,1};
+    static const uint8_t rows_5[5] = {7,4,6,1,6};
+    static const uint8_t rows_6[5] = {3,4,7,5,7};
+    static const uint8_t rows_7[5] = {7,1,2,2,2};
+    static const uint8_t rows_8[5] = {7,5,7,5,7};
+    static const uint8_t rows_9[5] = {7,5,7,1,6};
+
+    const uint8_t *r = NULL;
+    switch (c) {
+        case 'A': r = rows_a; break;
+        case 'C': r = rows_c; break;
+        case 'D': r = rows_d; break;
+        case 'G': r = rows_g; break;
+        case 'I': r = rows_i; break;
+        case 'K': r = rows_k; break;
+        case 'M': r = rows_m; break;
+        case 'O': r = rows_o; break;
+        case 'P': r = rows_p; break;
+        case 'R': r = rows_r; break;
+        case 'S': r = rows_s; break;
+        case 'T': r = rows_t; break;
+        case 'U': r = rows_u; break;
+        case 'Y': r = rows_y; break;
+        case '/': r = rows_sl; break;
+        case '0': r = rows_0; break;
+        case '1': r = rows_1; break;
+        case '2': r = rows_2; break;
+        case '3': r = rows_3; break;
+        case '4': r = rows_4; break;
+        case '5': r = rows_5; break;
+        case '6': r = rows_6; break;
+        case '7': r = rows_7; break;
+        case '8': r = rows_8; break;
+        case '9': r = rows_9; break;
+        default: return;
+    }
+    for (int dy = 0; dy < 5; dy++) {
+        uint8_t row = r[dy];
+        for (int dx = 0; dx < 3; dx++) {
+            if (row & (4u >> dx)) put_px(s, x + dx, y + dy, col);
+        }
+    }
+}
+
+void gfx_draw_needle_meter(surface_t *s, int x, int y, int size,
+                           int live_pct, int avg1m_pct, const char *tag, uint32_t accent_col) {
+    if (size < 24) size = 24;
+    if (live_pct < 0) live_pct = 0;
+    if (live_pct > 100) live_pct = 100;
+    if (avg1m_pct > 100) avg1m_pct = 100;
+
+    int cx = x + size / 2;
+    int cy = y + size / 2;
+    int r_out = size / 2;
+    int r_bez = r_out - 1;
+    int r_in  = r_out - 3;
+
+    /* Circular dark-metallic housing & recessed glass face */
+    for (int dy = -r_out; dy <= r_out; dy++) {
+        for (int dx = -r_out; dx <= r_out; dx++) {
+            int px = cx + dx;
+            int py = cy + dy;
+            if (px < x || px >= x + size || py < y || py >= y + size) continue;
+            int d2 = dx * dx + dy * dy;
+            if (d2 > r_out * r_out) continue;
+
+            if (d2 >= r_bez * r_bez) {
+                put_px(s, px, py, COL_FRAME_OUT);
+            } else if (d2 >= r_in * r_in) {
+                /* Top-left metallic highlight, bottom-right shadow */
+                uint32_t bc = (dx + dy < 0) ? COL_FRAME_HI : COL_FRAME_SHAD;
+                if (dx + dy == 0) bc = COL_FRAME_MID;
+                put_px(s, px, py, bc);
+            } else {
+                /* Subtle glass gradient inside dial */
+                uint32_t fc = (dy < -r_in / 3) ? 0x0D1322u : 0x070A12u;
+                put_px(s, px, py, fc);
+            }
+        }
+    }
+
+    /* 240-degree speedometer arc: 150 deg (8 o'clock, 0%) -> 390 deg (4 o'clock, 100%) */
+    int r_arc_o = r_in - 1;
+    int r_arc_i = r_in - 2;
+    for (int p = 0; p <= 100; p += 2) {
+        int deg = 150 + (p * 240) / 100;
+        int cs = cos_deg_q8(deg);
+        int sn = sin_deg_q8(deg);
+
+        uint32_t zcol = (p >= 82) ? COL_FAIL : (p >= 60 ? COL_WARN : COL_OK);
+        uint32_t acol = (p <= live_pct) ? zcol : alpha_blend(0x070A12u, zcol, 72);
+
+        int ax0 = cx + (cs * r_arc_o) / 256;
+        int ay0 = cy + (sn * r_arc_o) / 256;
+        int ax1 = cx + (cs * r_arc_i) / 256;
+        int ay1 = cy + (sn * r_arc_i) / 256;
+        put_px(s, ax0, ay0, acol);
+        put_px(s, ax1, ay1, acol);
+    }
+
+    /* 5 crisp radial ticks at 0%, 25%, 50%, 75%, 100% */
+    for (int t = 0; t <= 4; t++) {
+        int deg = 150 + t * 60;
+        int cs = cos_deg_q8(deg);
+        int sn = sin_deg_q8(deg);
+        uint32_t tcol = (t == 4) ? COL_FAIL : (t == 3 ? COL_WARN : 0xA8B8D8u);
+        int tx0 = cx + (cs * (r_in - 1)) / 256;
+        int ty0 = cy + (sn * (r_in - 1)) / 256;
+        int tx1 = cx + (cs * (r_in - 4)) / 256;
+        int ty1 = cy + (sn * (r_in - 4)) / 256;
+        draw_line_b(s, tx0, ty0, tx1, ty1, tcol);
+    }
+
+    /* 1-minute rolling average marker (bright gold pip on outer rim) */
+    if (avg1m_pct >= 0) {
+        int mdeg = 150 + (avg1m_pct * 240) / 100;
+        int mx = cx + (cos_deg_q8(mdeg) * (r_in - 1)) / 256;
+        int my = cy + (sin_deg_q8(mdeg) * (r_in - 1)) / 256;
+        put_px(s, mx, my, COL_GOLD);
+        put_px(s, mx - 1, my, COL_GOLD);
+        put_px(s, mx + 1, my, COL_GOLD);
+        put_px(s, mx, my - 1, COL_GOLD);
+        put_px(s, mx, my + 1, COL_GOLD);
+    }
+
+    /* Classic analog needle (warm white body + glowing tip + balanced tail) */
+    int ndeg = 150 + (live_pct * 240) / 100;
+    int cs = cos_deg_q8(ndeg);
+    int sn = sin_deg_q8(ndeg);
+    int r_tip = r_in - 3;
+    int r_mid = (r_tip * 62) / 100;
+    int x_tail = cx - (cs * 2) / 256;
+    int y_tail = cy - (sn * 2) / 256;
+    int x_mid  = cx + (cs * r_mid) / 256;
+    int y_mid  = cy + (sn * r_mid) / 256;
+    int x_tip  = cx + (cs * r_tip) / 256;
+    int y_tip  = cy + (sn * r_tip) / 256;
+
+    uint32_t tip_col = (live_pct >= 82) ? COL_FAIL : (live_pct >= 60 ? COL_WARN : 0xFF6B35u);
+    /* Subtle 1px drop shadow */
+    draw_line_b(s, x_tail + 1, y_tail + 1, x_tip + 1, y_tip + 1, 0x03050Au);
+    /* Needle shaft + colored tip */
+    draw_line_b(s, x_tail, y_tail, x_mid, y_mid, 0xF1F5F9u);
+    draw_line_b(s, x_mid, y_mid, x_tip, y_tip, tip_col);
+
+    /* Metallic center pivot pin (3x3) */
+    gfx_fill_rect(s, cx - 1, cy - 1, 3, 3, COL_FRAME_HI);
+    put_px(s, cx, cy, accent_col ? accent_col : COL_TEXT);
+
+    /* Micro tag centered inside the bottom arc cutout (e.g. AGG, CPU, I/O) */
+    if (tag && tag[0]) {
+        int len = (int)strlen(tag);
+        if (len > 4) len = 4;
+        int tw = len * 4 - 1;
+        int tx = cx - tw / 2;
+        int ty = y + size - 8;
+        uint32_t lcol = (live_pct >= 82) ? COL_FAIL : (live_pct >= 60 ? COL_WARN : COL_ACCENT);
+        for (int i = 0; i < len; i++) {
+            draw_micro_char(s, tx + i * 4, ty, tag[i], lcol);
+        }
+    }
+}
+
 /* Pixel-art oscilloscope sparkline (draws up to DIAG_HIST_LEN samples) */
 void gfx_draw_sparkline(surface_t *s, int x, int y, int w, int h, const uint8_t *hist, int head, int count, uint32_t col) {
     if (w < 8 || h < 6) return;

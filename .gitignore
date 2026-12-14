@@ -9,6 +9,7 @@ library/develop/*
 !library/develop/club-diag/
 !library/develop/club-term/
 !library/develop/club-watch/
+!library/develop/club-xterm/
 desktop/develop
 clock/
 desktop/mount

@@ -128,14 +128,36 @@ typedef enum {
 #define BG_MAX_GIF_FRAMES 512
 
 typedef struct {
-    bool         in_use;
-    int          refcount;
-    bg_kind_t    kind;
-    char         spec[512];
+    int u_res;
+    int u_time;
+    int u_opacity;
+    int u_bg_dim;
+    int u_parallax;
+    int u_bg_base;
+    int u_accent;
+} bg_shader_locs_t;
+
+typedef struct {
+    int u_gif;
+    int u_layer;
+    int u_res;
+    int u_img_size;
+    int u_opacity;
+    int u_bg_dim;
+    int u_parallax;
+    int u_bg_base;
+} bg_gif_locs_t;
+
+typedef struct {
+    bool             in_use;
+    int              refcount;
+    bg_kind_t        kind;
+    char             spec[512];
 
     /* For BG_KIND_SHADER */
-    unsigned int prog;
-    int          shader_preset; /* 0=custom, 1=nebula, 2=grid, 3=matrix, 4=aurora */
+    unsigned int     prog;
+    int              shader_preset; /* 0=custom, 1=nebula, 2=grid, 3=matrix, 4=aurora */
+    bg_shader_locs_t locs;
 
     /* For BG_KIND_GIF (shared GL_TEXTURE_2D_ARRAY in VRAM!) */
     unsigned int tex_array;
@@ -161,9 +183,11 @@ typedef struct {
 } bg_asset_t;
 
 typedef struct {
-    bg_asset_t   items[BG_MAX_CACHE];
-    unsigned int prog_gif;
-    unsigned int prog_gif_2d;
+    bg_asset_t    items[BG_MAX_CACHE];
+    unsigned int  prog_gif;
+    unsigned int  prog_gif_2d;
+    bg_gif_locs_t locs_gif;
+    bg_gif_locs_t locs_gif_2d;
 } bg_cache_t;
 
 void        bg_cache_init(bg_cache_t *c);
@@ -171,6 +195,8 @@ void        bg_cache_destroy(bg_cache_t *c);
 bg_asset_t *bg_cache_acquire(bg_cache_t *c, const char *spec);
 void        bg_cache_release(bg_cache_t *c, bg_asset_t *asset);
 int         bg_asset_frame_at(const bg_asset_t *a, uint64_t elapsed_ms);
+uint32_t    bg_asset_interval_ms(const bg_asset_t *a, bool focused);
+uint32_t    bg_asset_ms_until_next(const bg_asset_t *a, uint64_t now_ms, uint64_t elapsed_ms);
 void        bg_asset_sync_stream(bg_asset_t *a, uint64_t now_ms);
 const char *bg_next_builtin_spec(const char *cur_spec);
 
@@ -437,9 +463,26 @@ typedef struct {
 } gpu_atlas_slot_t;
 
 typedef struct {
+    int u_opacity, u_fx_mode, u_bg_base, u_accent;
+} gpu_bg_locs_t;
+
+typedef struct {
+    int u_cells, u_atlas, u_res, u_pad, u_grid, u_cell;
+    int u_atlas_cols, u_atlas_rgba, u_fx_mode, u_cursor_style;
+    int u_font_gamma, u_font_boost, u_time, u_accent;
+} gpu_grid_locs_t;
+
+typedef struct {
+    int u_res, u_atlas, u_atlas_rgba, u_font_gamma, u_font_boost;
+} gpu_hud_locs_t;
+
+typedef struct {
     unsigned int     prog_bg;
     unsigned int     prog_grid;
     unsigned int     prog_hud;
+    gpu_bg_locs_t    locs_bg;
+    gpu_grid_locs_t  locs_grid;
+    gpu_hud_locs_t   locs_hud;
     unsigned int     vao_empty;
     unsigned int     vao_hud;
     unsigned int     vbo_hud;
@@ -453,6 +496,10 @@ typedef struct {
     unsigned int tex_cells;
     int          tex_cols;
     int          tex_rows;
+    int          last_atlas_idx;
+    fx_mode_t    last_fx_mode;
+    bool         last_show_cur;
+    bool         had_cell_fx;
     uint32_t    *cell_staging;
     size_t       staging_cap;
 } gpu_win_t;

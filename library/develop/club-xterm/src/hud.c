@@ -414,6 +414,10 @@ void fx_parts_spawn_enter(fx_parts_t *fp, float px, float py) {
 
 void fx_parts_update(fx_parts_t *fp, uint64_t now_ms) {
     if (!fp) return;
+    if (!fp->any_active) {
+        fp->last_ms = now_ms;
+        return;
+    }
     if (fp->last_ms == 0 || now_ms <= fp->last_ms) {
         fp->last_ms = now_ms;
         return;

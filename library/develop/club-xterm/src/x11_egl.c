@@ -39,10 +39,15 @@ struct win_state {
     int          font_px;
     bool         focused;
     bool         mapped;
+    bool         obscured;
     bool         need_redraw;
+    bool         cwd_dirty;
     uint64_t     last_input_ms;
     uint64_t     last_scroll_ms;
     uint64_t     bell_until_ms;
+    uint64_t     last_draw_ms;
+    uint64_t     next_bg_ms;
+    int          last_gif_frame;
 
     /* Smooth mouse + scroll parallax state */
     float        target_px, target_py;
@@ -103,6 +108,7 @@ struct app_state {
     EGLDisplay    egl_dpy;
     EGLConfig     egl_cfg;
     EGLContext    egl_ctx;
+    EGLSurface    cur_egl_surf;
 
     Cursor        cur_ibeam;
     Cursor        cur_arrow;
@@ -118,6 +124,12 @@ uint64_t club_now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000u);
+}
+
+static void ensure_egl_current(app_state_t *app, EGLSurface surf) {
+    if (app->cur_egl_surf == surf) return;
+    eglMakeCurrent(app->egl_dpy, surf, surf, app->egl_ctx);
+    app->cur_egl_surf = surf;
 }
 
 static bool strip_home_prefix(const char *cwd, const char *home, char *out, size_t sz) {
@@ -269,8 +281,10 @@ static void on_vt_cwd(void *ud, const char *cwd) {
 
 static void sync_child_cwd(app_state_t *app, win_state_t *w, uint64_t now, bool force) {
     if (!w || w->pty.child_pid <= 0) return;
+    if (!force && !w->cwd_dirty) return;
     if (!force && now - w->last_cwd_poll_ms < 350u) return;
     w->last_cwd_poll_ms = now;
+    w->cwd_dirty = false;
 
     char linkpath[64], buf[512];
     snprintf(linkpath, sizeof(linkpath), "/proc/%d/cwd", w->pty.child_pid);
@@ -328,7 +342,7 @@ static void win_apply_zoom(app_state_t *app, win_state_t *w, int delta_step, boo
         target_px = sizes[next];
     }
 
-    eglMakeCurrent(app->egl_dpy, w->egl_surf, w->egl_surf, app->egl_ctx);
+    ensure_egl_current(app, w->egl_surf);
     int slot = gpu_shared_load_size(&app->gpu, target_px);
     if (slot < 0) {
         hud_toast_push(&w->toast, "Atlas size not baked (run make atlas)", CFG_COL_GOLD, club_now_ms());
@@ -622,9 +636,11 @@ static void execute_action(app_state_t *app, win_state_t *w, menu_action_t act) 
         case ACT_NEXT_BG: {
             const char *next = bg_next_builtin_spec(w->opts.bg_spec);
             snprintf(w->opts.bg_spec, sizeof(w->opts.bg_spec), "%s", next);
-            eglMakeCurrent(app->egl_dpy, w->egl_surf, w->egl_surf, app->egl_ctx);
+            ensure_egl_current(app, w->egl_surf);
             bg_cache_release(&app->gpu.bg_cache, w->bg_asset);
             w->bg_asset = bg_cache_acquire(&app->gpu.bg_cache, w->opts.bg_spec);
+            w->next_bg_ms = 0;
+            w->last_gif_frame = -1;
             snprintf(msg, sizeof(msg), "BG: %s", next);
             hud_toast_push(&w->toast, msg, CFG_COL_ACCENT, now);
             break;
@@ -812,11 +828,12 @@ void x11_win_close(app_state_t *app, win_state_t *w) {
     if (idx < 0) return;
 
     if (w->egl_surf != EGL_NO_SURFACE) {
-        eglMakeCurrent(app->egl_dpy, w->egl_surf, w->egl_surf, app->egl_ctx);
+        ensure_egl_current(app, w->egl_surf);
         bg_cache_release(&app->gpu.bg_cache, w->bg_asset);
         w->bg_asset = NULL;
         gpu_win_destroy(&w->gpu);
         eglMakeCurrent(app->egl_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        app->cur_egl_surf = EGL_NO_SURFACE;
         eglDestroySurface(app->egl_dpy, w->egl_surf);
     }
     free(w->incr_buf);
@@ -876,9 +893,9 @@ win_state_t *x11_win_open(app_state_t *app, const win_opts_t *opts) {
     swa.colormap         = app->colormap;
     swa.border_pixel     = 0;
     swa.background_pixel = 0;
-    swa.event_mask       = ExposureMask | StructureNotifyMask | KeyPressMask |
-                           FocusChangeMask | ButtonPressMask | ButtonReleaseMask |
-                           PointerMotionMask | PropertyChangeMask;
+    swa.event_mask       = ExposureMask | StructureNotifyMask | VisibilityChangeMask |
+                           KeyPressMask | FocusChangeMask | ButtonPressMask |
+                           ButtonReleaseMask | PointerMotionMask | PropertyChangeMask;
 
     w->xwin = XCreateWindow(app->dpy, RootWindow(app->dpy, app->screen),
                             0, 0, (unsigned int)w->fb_w, (unsigned int)w->fb_h,
@@ -922,7 +939,7 @@ win_state_t *x11_win_open(app_state_t *app, const win_opts_t *opts) {
         return NULL;
     }
 
-    eglMakeCurrent(app->egl_dpy, w->egl_surf, w->egl_surf, app->egl_ctx);
+    ensure_egl_current(app, w->egl_surf);
     eglSwapInterval(app->egl_dpy, 0);
 
     if (app->gpu.prog_grid == 0) {
@@ -972,10 +989,13 @@ win_state_t *x11_win_open(app_state_t *app, const win_opts_t *opts) {
     XMapWindow(app->dpy, w->xwin);
     XFlush(app->dpy);
 
-    w->mapped        = true;
-    w->focused       = true;
-    w->need_redraw   = true;
-    w->last_input_ms = club_now_ms();
+    w->mapped         = true;
+    w->obscured       = false;
+    w->focused        = true;
+    w->need_redraw    = true;
+    w->cwd_dirty      = true;
+    w->last_gif_frame = -1;
+    w->last_input_ms  = club_now_ms();
     app->wins[app->win_count++] = w;
     return w;
 }
@@ -1344,13 +1364,37 @@ static void handle_x11_events(app_state_t *app) {
                 break;
             }
 
+            case MapNotify:
+                w->mapped      = true;
+                w->obscured    = false;
+                w->need_redraw = true;
+                w->next_bg_ms  = 0;
+                break;
+
+            case UnmapNotify:
+                w->mapped = false;
+                break;
+
+            case VisibilityNotify: {
+                bool obs = (ev.xvisibility.state == VisibilityFullyObscured);
+                if (w->obscured && !obs) {
+                    w->need_redraw = true;
+                    w->next_bg_ms  = 0;
+                }
+                w->obscured = obs;
+                break;
+            }
+
             case Expose:
+                w->mapped      = true;
+                w->obscured    = false;
                 w->need_redraw = true;
                 break;
 
             case FocusIn:
-                w->focused = true;
+                w->focused     = true;
                 w->need_redraw = true;
+                w->next_bg_ms  = 0;
                 if (w->xic) XSetICFocus(w->xic);
                 break;
 
@@ -1545,6 +1589,18 @@ static void handle_x11_events(app_state_t *app) {
     }
 }
 
+static void min_timeout_ms(int *cur, int cand) {
+    if (cand < 0) return;
+    if (*cur < 0 || cand < *cur) *cur = cand;
+}
+
+static short find_fd_revents(const struct pollfd *fds, int nfds, int fd) {
+    for (int i = 0; i < nfds; i++) {
+        if (fds[i].fd == fd) return fds[i].revents;
+    }
+    return 0;
+}
+
 int x11_app_run(app_state_t *app) {
     if (!app) return 1;
     int x11_fd = ConnectionNumber(app->dpy);
@@ -1553,46 +1609,81 @@ int x11_app_run(app_state_t *app) {
 
     while (app->win_count > 0) {
         uint64_t now = club_now_ms();
+        uint64_t cur_blink_phase = (now - app->start_ms) / CFG_CURSOR_BLINK_MS;
 
-        bool any_fast = false;
-        bool any_bg_anim = false;
+        /* Compute exact sleep duration until the next needed visual or timer tick (-1 = sleep forever!) */
+        int timeout_ms = -1;
         for (int i = 0; i < app->win_count; i++) {
             win_state_t *w = app->wins[i];
-            if (w->need_redraw || vt_is_dirty(w->vt) || vt_is_sync_updating(w->vt, now) || w->parts.any_active) {
-                any_fast = true; break;
+            if (w->cwd_dirty) {
+                uint64_t due = w->last_cwd_poll_ms + 350u;
+                min_timeout_ms(&timeout_ms, (due > now) ? (int)(due - now) : 0);
             }
-            if (w->opts.fx_mode != FX_OFF && vt_has_active_anim(w->vt, now)) { any_fast = true; break; }
-            if (fabsf(w->target_px - w->cur_px) > 0.002f || fabsf(w->target_py - w->cur_py) > 0.002f) {
-                any_fast = true; break;
+            if (!w->mapped || w->obscured) continue;
+
+            if (vt_is_sync_updating(w->vt, now)) {
+                min_timeout_ms(&timeout_ms, 16);
+                continue;
             }
-            if (w->last_scroll_ms > 0 && now - w->last_scroll_ms < 1200u) { any_fast = true; break; }
-            if (w->toast.msg[0] && now < w->toast.until_ms + 50u) { any_fast = true; break; }
-            if (w->bell_until_ms > 0 && now < w->bell_until_ms + 30u) { any_fast = true; break; }
-            if (vt_has_blink(w->vt)) { any_bg_anim = true; }
-            if (w->bg_asset && (w->bg_asset->kind == BG_KIND_SHADER ||
-                                ((w->bg_asset->kind == BG_KIND_GIF || w->bg_asset->kind == BG_KIND_GIF_STREAM) &&
-                                 w->bg_asset->frame_count > 1))) {
-                any_bg_anim = true;
+
+            bool moving = (fabsf(w->target_px - w->cur_px) > 0.002f ||
+                           fabsf(w->target_py - w->cur_py) > 0.002f);
+            bool fast_anim = w->parts.any_active || moving ||
+                             (w->opts.fx_mode != FX_OFF && vt_has_active_anim(w->vt, now)) ||
+                             (w->last_scroll_ms > 0 && now >= w->last_scroll_ms && now - w->last_scroll_ms < 1200u) ||
+                             (w->toast.msg[0] != '\0') ||
+                             (w->bell_until_ms > 0);
+
+            if (w->need_redraw) {
+                uint64_t cap = w->selecting ? 16u : 4u;
+                uint64_t due = w->last_draw_ms + cap;
+                min_timeout_ms(&timeout_ms, (w->last_draw_ms == 0 || now >= due) ? 0 : (int)(due - now));
+            } else if (vt_is_dirty(w->vt) || fast_anim) {
+                uint64_t cap = (now - w->last_input_ms < 50u && vt_is_dirty(w->vt)) ? 8u : 16u;
+                uint64_t due = w->last_draw_ms + cap;
+                min_timeout_ms(&timeout_ms, (w->last_draw_ms == 0 || now >= due) ? 0 : (int)(due - now));
+            }
+
+            if (vt_has_blink(w->vt)) {
+                uint64_t due = w->last_draw_ms + 66u;
+                min_timeout_ms(&timeout_ms, (w->last_draw_ms == 0 || now >= due) ? 0 : (int)(due - now));
+            }
+
+            if (w->focused && vt_cursor_visible(w->vt) && vt_cursor_blink(w->vt)) {
+                uint64_t next_blink = app->start_ms + (cur_blink_phase + 1u) * (uint64_t)CFG_CURSOR_BLINK_MS;
+                int rem = (next_blink > now) ? (int)(next_blink - now) : 1;
+                min_timeout_ms(&timeout_ms, rem);
+            }
+
+            if (w->bg_asset) {
+                if (w->bg_asset->kind == BG_KIND_SHADER) {
+                    int rem = (w->next_bg_ms > now) ? (int)(w->next_bg_ms - now) : 0;
+                    min_timeout_ms(&timeout_ms, rem);
+                } else if ((w->bg_asset->kind == BG_KIND_GIF || w->bg_asset->kind == BG_KIND_GIF_STREAM) &&
+                           w->bg_asset->frame_count > 1) {
+                    uint32_t rem = bg_asset_ms_until_next(w->bg_asset, now, now - app->start_ms);
+                    min_timeout_ms(&timeout_ms, (int)rem);
+                }
             }
         }
 
         struct pollfd fds[MAX_WINDOWS + 2];
         int nfds = 0;
-        fds[nfds].fd = x11_fd; fds[nfds++].events = POLLIN;
+        fds[nfds].fd = x11_fd; fds[nfds].events = POLLIN; fds[nfds].revents = 0; nfds++;
         int ipc_slot = -1;
         if (app->ipc_listen_fd >= 0) {
             ipc_slot = nfds;
-            fds[nfds].fd = app->ipc_listen_fd; fds[nfds++].events = POLLIN;
+            fds[nfds].fd = app->ipc_listen_fd; fds[nfds].events = POLLIN; fds[nfds].revents = 0; nfds++;
         }
         for (int i = 0; i < app->win_count; i++) {
             fds[nfds].fd = app->wins[i]->pty.master_fd;
-            fds[nfds++].events = POLLIN;
+            fds[nfds].events = POLLIN;
+            fds[nfds].revents = 0;
+            nfds++;
         }
 
-        int timeout_ms = any_fast ? 12 : (any_bg_anim ? 16 : 120);
-        if (XPending(app->dpy) == 0) {
-            (void)poll(fds, (nfds_t)nfds, timeout_ms);
-        }
+        int poll_ms = (XPending(app->dpy) > 0) ? 0 : timeout_ms;
+        (void)poll(fds, (nfds_t)nfds, poll_ms);
 
         /* Accept new shared-VRAM window requests from CLI invocations! */
         if (ipc_slot >= 0 && (fds[ipc_slot].revents & POLLIN)) {
@@ -1607,21 +1698,28 @@ int x11_app_run(app_state_t *app) {
 
         for (int i = app->win_count - 1; i >= 0; i--) {
             win_state_t *w = app->wins[i];
+            short rev = find_fd_revents(fds, nfds, w->pty.master_fd);
             bool dead = false;
-            for (int r = 0; r < 32; r++) {
-                int n = pty_read(&w->pty, io_buf, sizeof(io_buf));
-                if (n > 0) {
-                    vt_feed(w->vt, io_buf, (size_t)n, now);
-                } else if (n < 0) {
+            if (rev & (POLLIN | POLLHUP | POLLERR)) {
+                for (int r = 0; r < 32; r++) {
+                    int n = pty_read(&w->pty, io_buf, sizeof(io_buf));
+                    if (n > 0) {
+                        vt_feed(w->vt, io_buf, (size_t)n, now);
+                        w->cwd_dirty = true;
+                    } else if (n < 0) {
+                        dead = true;
+                        break;
+                    } else {
+                        break;
+                    }
+                }
+                if (!dead && ((rev & (POLLHUP | POLLERR)) || !pty_child_alive(&w->pty))) {
                     dead = true;
-                    break;
-                } else {
-                    break;
                 }
             }
-            if (dead || !pty_child_alive(&w->pty)) {
+            if (dead) {
                 x11_win_close(app, w);
-            } else {
+            } else if (w->cwd_dirty) {
                 sync_child_cwd(app, w, now, false);
             }
         }
@@ -1632,15 +1730,12 @@ int x11_app_run(app_state_t *app) {
 
         for (int i = 0; i < app->win_count; i++) {
             win_state_t *w = app->wins[i];
+            if (!w->mapped || w->obscured) continue;
             if (vt_is_sync_updating(w->vt, now)) continue;
 
             float dpx = w->target_px - w->cur_px;
             float dpy = w->target_py - w->cur_py;
             bool moving = (fabsf(dpx) > 0.002f || fabsf(dpy) > 0.002f);
-            if (moving) {
-                w->cur_px += dpx * 0.18f;
-                w->cur_py += dpy * 0.18f;
-            }
 
             float scroll_vis = 0.0f;
             if (w->last_scroll_ms > 0 && now >= w->last_scroll_ms) {
@@ -1662,19 +1757,46 @@ int x11_app_run(app_state_t *app) {
 
             bool parts_was = w->parts.any_active;
             fx_parts_update(&w->parts, now);
-            bool bg_anim = (w->bg_asset != NULL) &&
-                           (w->bg_asset->kind == BG_KIND_SHADER ||
-                            ((w->bg_asset->kind == BG_KIND_GIF || w->bg_asset->kind == BG_KIND_GIF_STREAM) &&
-                             w->bg_asset->frame_count > 1));
+            if (parts_was && !w->parts.any_active) w->need_redraw = true;
+
+            uint64_t elapsed_ms = now - app->start_ms;
+            bool bg_due = false;
+            int gif_frame = w->last_gif_frame;
+            if (w->bg_asset) {
+                if (w->bg_asset->kind == BG_KIND_SHADER) {
+                    bg_due = (w->next_bg_ms == 0 || now >= w->next_bg_ms);
+                } else if (w->bg_asset->kind == BG_KIND_GIF && w->bg_asset->frame_count > 1) {
+                    gif_frame = bg_asset_frame_at(w->bg_asset, elapsed_ms);
+                    bg_due = (gif_frame != w->last_gif_frame);
+                } else if (w->bg_asset->kind == BG_KIND_GIF_STREAM && w->bg_asset->frame_count > 1) {
+                    bg_due = (now >= w->bg_asset->stream_next_ms);
+                }
+            }
 
             bool anim = (w->opts.fx_mode != FX_OFF && vt_has_active_anim(w->vt, now));
-            bool should_draw = w->need_redraw || vt_is_dirty(w->vt) || moving || anim ||
-                               parts_was || w->parts.any_active || bg_anim || vt_has_blink(w->vt) ||
-                               bell_alpha > 0.01f || (blink_tick && w->focused) ||
-                               scroll_vis > 0.01f || toast_vis;
+            bool fast_anim = moving || anim || w->parts.any_active ||
+                             bell_alpha > 0.01f || scroll_vis > 0.01f || toast_vis;
+            bool cursor_blink_due = blink_tick && w->focused &&
+                                    vt_cursor_visible(w->vt) && vt_cursor_blink(w->vt);
+            bool blink_cell_due = vt_has_blink(w->vt) &&
+                                  (w->last_draw_ms == 0 || now - w->last_draw_ms >= 66u);
+
+            uint64_t since_draw = (w->last_draw_ms == 0) ? 1000u : (now - w->last_draw_ms);
+            bool redraw_due = w->need_redraw && (since_draw >= (w->selecting ? 16u : 4u));
+            bool vt_due = vt_is_dirty(w->vt) &&
+                          (since_draw >= ((now - w->last_input_ms < 50u) ? 8u : 16u));
+            bool anim_due = fast_anim && (since_draw >= 16u);
+
+            bool should_draw = redraw_due || vt_due || anim_due ||
+                               cursor_blink_due || blink_cell_due || bg_due;
             if (!should_draw) continue;
 
-            eglMakeCurrent(app->egl_dpy, w->egl_surf, w->egl_surf, app->egl_ctx);
+            if (moving) {
+                w->cur_px += dpx * 0.18f;
+                w->cur_py += dpy * 0.18f;
+            }
+
+            ensure_egl_current(app, w->egl_surf);
 
             int sb_cnt = vt_scrollback_count(w->vt);
             int voff   = vt_view_offset(w->vt);
@@ -1689,7 +1811,7 @@ int x11_app_run(app_state_t *app) {
             rp.pad_x           = CFG_PAD_X;
             rp.pad_y           = CFG_PAD_Y;
             rp.atlas_idx       = w->atlas_idx;
-            rp.elapsed_ms      = now - app->start_ms;
+            rp.elapsed_ms      = elapsed_ms;
             rp.time_sec        = (float)rp.elapsed_ms / 1000.0f;
             rp.opacity         = app->has_alpha ? w->opts.opacity : 1.0f;
             rp.bg_dim          = w->opts.bg_dim;
@@ -1720,7 +1842,15 @@ int x11_app_run(app_state_t *app) {
             eglSwapBuffers(app->egl_dpy, w->egl_surf);
 
             vt_clear_dirty(w->vt);
-            w->need_redraw = false;
+            w->need_redraw  = false;
+            w->last_draw_ms = now;
+            if (w->bg_asset) {
+                if (w->bg_asset->kind == BG_KIND_SHADER) {
+                    w->next_bg_ms = now + bg_asset_interval_ms(w->bg_asset, w->focused);
+                } else if (w->bg_asset->kind == BG_KIND_GIF) {
+                    w->last_gif_frame = bg_asset_frame_at(w->bg_asset, rp.elapsed_ms);
+                }
+            }
         }
     }
     return 0;

@@ -93,7 +93,11 @@ static const char *FS_SHADER_NEBULA =
     "uniform vec2  u_parallax;\n"
     "uniform vec3  u_bg_base;\n"
     "uniform vec3  u_accent;\n"
-    "float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n"
+    "float hash(vec2 p) {\n"
+    "    vec3 p3 = fract(vec3(p.xyx) * 0.1031);\n"
+    "    p3 += dot(p3, p3.yzx + 33.33);\n"
+    "    return fract((p3.x + p3.y) * p3.z);\n"
+    "}\n"
     "float noise(vec2 p) {\n"
     "    vec2 i = floor(p), f = fract(p);\n"
     "    f = f * f * (3.0 - 2.0 * f);\n"
@@ -101,8 +105,8 @@ static const char *FS_SHADER_NEBULA =
     "               mix(hash(i + vec2(0,1)), hash(i + vec2(1,1)), f.x), f.y);\n"
     "}\n"
     "float fbm(vec2 p) {\n"
-    "    float v = 0.0, a = 0.5;\n"
-    "    for (int i = 0; i < 4; i++) { v += a * noise(p); p *= 2.03; a *= 0.5; }\n"
+    "    float v = 0.0, a = 0.53;\n"
+    "    for (int i = 0; i < 3; i++) { v += a * noise(p); p *= 2.03; a *= 0.5; }\n"
     "    return v;\n"
     "}\n"
     "void main() {\n"
@@ -173,7 +177,12 @@ static const char *FS_SHADER_MATRIX =
     "uniform vec2  u_parallax;\n"
     "uniform vec3  u_bg_base;\n"
     "uniform vec3  u_accent;\n"
-    "float hash(float n) { return fract(sin(n) * 43758.5453123); }\n"
+    "float hash(float n) {\n"
+    "    float p = fract(n * 0.1031);\n"
+    "    p *= p + 33.33;\n"
+    "    p *= p + p;\n"
+    "    return fract(p);\n"
+    "}\n"
     "void main() {\n"
     "    vec2 px = v_uv * u_res + u_parallax * 16.0;\n"
     "    float col_w = 14.0;\n"
@@ -629,10 +638,35 @@ static char *read_text_file(const char *path) {
  * Ref-Counted VRAM Background Cache API
  * ============================================================================ */
 
+static void cache_gif_locs(GLuint p, bg_gif_locs_t *L) {
+    if (!p || !L) return;
+    L->u_gif      = glGetUniformLocation(p, "u_gif");
+    L->u_layer    = glGetUniformLocation(p, "u_layer");
+    L->u_res      = glGetUniformLocation(p, "u_res");
+    L->u_img_size = glGetUniformLocation(p, "u_img_size");
+    L->u_opacity  = glGetUniformLocation(p, "u_opacity");
+    L->u_bg_dim   = glGetUniformLocation(p, "u_bg_dim");
+    L->u_parallax = glGetUniformLocation(p, "u_parallax");
+    L->u_bg_base  = glGetUniformLocation(p, "u_bg_base");
+}
+
+static void cache_shader_locs(GLuint p, bg_shader_locs_t *L) {
+    if (!p || !L) return;
+    L->u_res      = glGetUniformLocation(p, "u_res");
+    L->u_time     = glGetUniformLocation(p, "u_time");
+    L->u_opacity  = glGetUniformLocation(p, "u_opacity");
+    L->u_bg_dim   = glGetUniformLocation(p, "u_bg_dim");
+    L->u_parallax = glGetUniformLocation(p, "u_parallax");
+    L->u_bg_base  = glGetUniformLocation(p, "u_bg_base");
+    L->u_accent   = glGetUniformLocation(p, "u_accent");
+}
+
 void bg_cache_init(bg_cache_t *c) {
     memset(c, 0, sizeof(*c));
     c->prog_gif    = gpu_compile_program(gpu_fullscreen_vs(), FS_GIF_ARRAY);
     c->prog_gif_2d = gpu_compile_program(gpu_fullscreen_vs(), FS_GIF_2D);
+    cache_gif_locs(c->prog_gif, &c->locs_gif);
+    cache_gif_locs(c->prog_gif_2d, &c->locs_gif_2d);
 }
 
 static void free_asset_resources(bg_asset_t *a) {
@@ -688,6 +722,7 @@ bg_asset_t *bg_cache_acquire(bg_cache_t *c, const char *spec) {
             if (slot->prog) {
                 slot->kind = BG_KIND_SHADER;
                 slot->shader_preset = preset;
+                cache_shader_locs(slot->prog, &slot->locs);
                 ok = true;
             }
         }
@@ -701,6 +736,7 @@ bg_asset_t *bg_cache_acquire(bg_cache_t *c, const char *spec) {
                 if (slot->prog) {
                     slot->kind = BG_KIND_SHADER;
                     slot->shader_preset = 0;
+                    cache_shader_locs(slot->prog, &slot->locs);
                     ok = true;
                 }
             }
@@ -733,6 +769,40 @@ int bg_asset_frame_at(const bg_asset_t *a, uint64_t elapsed_ms) {
     for (int i = 0; i < a->frame_count; i++) {
         acc += a->delays_ms[i];
         if (t < acc) return i;
+    }
+    return 0;
+}
+
+uint32_t bg_asset_interval_ms(const bg_asset_t *a, bool focused) {
+    if (!a || a->kind != BG_KIND_SHADER) return 0;
+    if (!focused) return 250u; /* ~4 FPS low-power drift when unfocused */
+    switch (a->shader_preset) {
+        case 1:  return 66u; /* nebula: slow drift (~15 FPS) */
+        case 4:  return 50u; /* aurora: gentle wave (~20 FPS) */
+        case 2:  return 42u; /* grid: synthwave horizon (~24 FPS) */
+        case 3:  return 42u; /* matrix: rain (~24 FPS) */
+        default: return 33u; /* custom .glsl (~30 FPS) */
+    }
+}
+
+uint32_t bg_asset_ms_until_next(const bg_asset_t *a, uint64_t now_ms, uint64_t elapsed_ms) {
+    if (!a) return 0;
+    if (a->kind == BG_KIND_GIF && a->frame_count > 1 && a->total_ms > 0) {
+        uint32_t t = (uint32_t)(elapsed_ms % a->total_ms);
+        uint32_t acc = 0;
+        for (int i = 0; i < a->frame_count; i++) {
+            acc += a->delays_ms[i];
+            if (t < acc) {
+                uint32_t rem = acc - t;
+                return rem < 1u ? 1u : rem;
+            }
+        }
+        return 16u;
+    }
+    if (a->kind == BG_KIND_GIF_STREAM && a->frame_count > 1) {
+        if (now_ms >= a->stream_next_ms) return 0u;
+        uint64_t rem = a->stream_next_ms - now_ms;
+        return (rem > 10000u) ? 10000u : (uint32_t)rem;
     }
     return 0;
 }

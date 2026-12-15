@@ -478,7 +478,7 @@ void hud_build_overlay(hud_batch_t *b, const catlas_t *atlas,
 unsigned int gpu_compile_program(const char *vs_src, const char *fs_src);
 const char  *gpu_fullscreen_vs(void);
 
-#define GPU_MAX_ATLAS_SLOTS 5
+#define GPU_MAX_ATLAS_SLOTS 8
 
 typedef struct {
     catlas_t     atlas;

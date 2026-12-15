@@ -1,3 +1,5 @@
 src/*.o
 club-xterm
 tools/club-atlas-bake
+demo/
+grabar.sh

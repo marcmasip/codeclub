@@ -41,14 +41,14 @@ An attempt to build **just enough operating system** to support modest desktop, 
 
 ## Highlights & New Subprojects
 
-### `club-xterm`: A ~156 KB GPU X11 Terminal
+### `club-xterm`: A <200 KB GPU X11 Terminal
 
-Opening a shell shouldn't feel like booting a browser engine. Built as the native X11 companion to `club-term`, [`club-xterm`](library/develop/club-xterm/README.md) strips away every layer that doesn't earn its keep, pushes the grid straight to OpenGL ES 3.0, and stays small enough to read in an afternoon and recompile in **under a second**:
+A surprisingly capable sidequest to build yet another terminal — just light, GPU-accelerated, practical, and easy on the eyes. Built as the native X11 companion to `club-term`, [`club-xterm`](library/develop/club-xterm/README.md) suggests putting a handful of simple ideas together:
 
-- **Pure C11, minimal runtime deps:** ~156 KB binary linking only `libX11`, `libEGL`, `libGLESv2`, and `libm` (zero GTK, Qt, FreeType, or HarfBuzz at runtime)
-- **3 GPU draw calls per frame:** a single-call `GL_RGBA32UI` cell-grid fragment shader renders text, Bold, Italic, Undercurl, Overline, and 1,273 color emojis from offline-baked `.catlas` textures, with partial dirty-row uploads, uniform-driven cursor, cached low-res shader FBOs, and zero-CPU/GPU unfocused pause
-- **Shared-VRAM auto-daemon:** one process and one `EGLContext` serve every window (`~2 ms` sibling handoff), sharing font atlases and ref-counted backgrounds
-- **Procedural GLSL & streaming GIF backdrops + native GPU HUD:** 4 built-in shaders (`nebula`, `aurora`, `grid`, `matrix`), long GIFs streamed in ~2 MB VRAM, precision selection frames with a live counter tab (char / word / line / `Alt+Drag` block), and a right-click HUD menu with automatic mnemonic shortcuts
+- **Minimal C11 footprint:** `<200 KB` binary, `<1 s` rebuilds, linking only `libX11`, `libEGL`, `libGLESv2`, and `libm`
+- **Single-draw-call cell grid & baked atlases:** `GL_RGBA32UI` shader with dirty-row uploads, uniform cursor, offline-baked Hack + 1,273 color emojis, cached low-res shader FBOs, and `0%` CPU/GPU when unfocused
+- **Shared-VRAM auto-daemon:** one process and one `EGLContext` serving all windows (`~2 ms` handoff) with shared font atlases and ref-counted backdrops
+- **Backdrops & native GPU HUD:** 4 built-in GLSL shaders, streaming GIFs (`~2 MB` VRAM), typing sparks, selection frames with a live counter tab, and a right-click HUD menu with automatic `[Key]` mnemonics
 
 <p align="center">
   <img src="library/media/club-xterm-helpnice.png" alt="club-xterm running --helpnice over the procedural grid shader with an Alt+Drag rectangular selection frame, live counter tab, and GPU HUD context menu open" width="760" />

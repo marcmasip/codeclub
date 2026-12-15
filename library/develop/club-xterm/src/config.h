@@ -31,13 +31,17 @@
 #define CFG_BG_OPACITY          0.94f   /* Terminal backdrop opacity over X11/picom */
 #define CFG_BG_DEFAULT          "shader:nebula" /* "", "shader:nebula|grid|matrix|aurora", or file.gif/.glsl */
 #define CFG_BG_DIM              0.62f   /* Dim background image/shader for crisp readability (0..0.96) */
+#define CFG_BG_PAUSE_UNFOCUSED  1       /* 1 = pause BG shader/GIF when unfocused (0% CPU/GPU) */
+#define CFG_BG_IDLE_PAUSE_MS    0u      /* 0 = keep animated BG running while focused (>0 = pause after N ms idle) */
 #define CFG_PARALLAX_STRENGTH   0.0f    /* Off by default; enable via --parallax 0.4 */
 #define CFG_FX_DEFAULT          0       /* 0 = off, 1 = subtle, 2 = full, 3 = crt */
 #define CFG_PARTICLES_DEFAULT   1       /* 1 = GPU typing sparks (on by default) */
 
 /* Cursor: 0 = block, 1 = bar, 2 = underline */
 #define CFG_CURSOR_STYLE        0
+#define CFG_CURSOR_BLINK        1       /* 1 = allow cursor blink, 0 = steady cursor */
 #define CFG_CURSOR_BLINK_MS     530
+#define CFG_CURSOR_BLINK_IDLE_MS 8000u  /* Settle cursor solid after N ms idle (0 = blink forever) */
 
 /* Palette (0x00RRGGBB) — Balanced dark slate theme (muted, easy on the eyes) */
 #define CFG_COL_BG              0x0A0E15u

@@ -56,6 +56,12 @@ void conf_load_user_file(win_opts_t *o) {
         else if (strcmp(k, "font_gamma") == 0) o->font_gamma = (float)atof(v);
         else if (strcmp(k, "font_boost") == 0) o->font_boost = (float)atof(v);
         else if (strcmp(k, "particles") == 0)  o->particles = parse_bool(v);
+        else if (strcmp(k, "bg_pause_unfocused") == 0) o->bg_pause_unfocused = parse_bool(v);
+        else if (strcmp(k, "bg_idle_ms") == 0) {
+            int ms = atoi(v);
+            o->bg_idle_ms = (ms > 0) ? (uint32_t)ms : 0u;
+        }
+        else if (strcmp(k, "cursor_blink") == 0) o->cursor_blink = parse_bool(v);
         else if (strcmp(k, "standalone") == 0) o->standalone = parse_bool(v);
         else if (strcmp(k, "fx") == 0) {
             if (strcmp(v, "off") == 0) o->fx_mode = FX_OFF;

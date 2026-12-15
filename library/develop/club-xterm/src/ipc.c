@@ -11,7 +11,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-#define IPC_MAGIC   0x43585431u /* "CXT1" */
+#define IPC_MAGIC   0x43585432u /* "CXT2" */
 #define IPC_ACK_OK  0x4F4Bu
 
 typedef struct {
@@ -24,9 +24,11 @@ typedef struct {
     float    font_gamma;
     float    font_boost;
     int32_t  fx_mode;
+    uint32_t bg_idle_ms;
     uint8_t  particles;
     uint8_t  title_locked;
-    uint8_t  pad[2];
+    uint8_t  bg_pause_unfocused;
+    uint8_t  cursor_blink;
     char     bg_spec[512];
     char     icon_spec[64];
     char     title[256];
@@ -110,9 +112,12 @@ bool ipc_try_send_spawn(const win_opts_t *opts) {
     pkt.bg_dim     = opts->bg_dim;
     pkt.font_gamma = opts->font_gamma;
     pkt.font_boost = opts->font_boost;
-    pkt.fx_mode    = (int32_t)opts->fx_mode;
-    pkt.particles    = opts->particles ? 1 : 0;
-    pkt.title_locked = opts->title_locked ? 1 : 0;
+    pkt.fx_mode            = (int32_t)opts->fx_mode;
+    pkt.bg_idle_ms         = opts->bg_idle_ms;
+    pkt.particles          = opts->particles ? 1 : 0;
+    pkt.title_locked       = opts->title_locked ? 1 : 0;
+    pkt.bg_pause_unfocused = opts->bg_pause_unfocused ? 1 : 0;
+    pkt.cursor_blink       = opts->cursor_blink ? 1 : 0;
     snprintf(pkt.bg_spec, sizeof(pkt.bg_spec), "%s", opts->bg_spec);
     snprintf(pkt.icon_spec, sizeof(pkt.icon_spec), "%s", opts->icon_spec);
     snprintf(pkt.title, sizeof(pkt.title), "%s", opts->title);
@@ -186,9 +191,12 @@ bool ipc_server_accept_opts(int listen_fd, win_opts_t *out_opts) {
         out_opts->bg_dim     = pkt.bg_dim;
         out_opts->font_gamma = pkt.font_gamma > 0.4f ? pkt.font_gamma : CFG_FONT_GAMMA;
         out_opts->font_boost = pkt.font_boost > 0.4f ? pkt.font_boost : CFG_FONT_BOOST;
-        out_opts->fx_mode    = (fx_mode_t)(pkt.fx_mode >= 0 && pkt.fx_mode <= 3 ? pkt.fx_mode : CFG_FX_DEFAULT);
-        out_opts->particles    = pkt.particles != 0;
-        out_opts->title_locked = pkt.title_locked != 0;
+        out_opts->fx_mode            = (fx_mode_t)(pkt.fx_mode >= 0 && pkt.fx_mode <= 3 ? pkt.fx_mode : CFG_FX_DEFAULT);
+        out_opts->bg_idle_ms         = pkt.bg_idle_ms;
+        out_opts->particles          = pkt.particles != 0;
+        out_opts->title_locked       = pkt.title_locked != 0;
+        out_opts->bg_pause_unfocused = pkt.bg_pause_unfocused != 0;
+        out_opts->cursor_blink       = pkt.cursor_blink != 0;
         pkt.bg_spec[sizeof(pkt.bg_spec) - 1] = '\0';
         pkt.icon_spec[sizeof(pkt.icon_spec) - 1] = '\0';
         pkt.title[sizeof(pkt.title) - 1]     = '\0';

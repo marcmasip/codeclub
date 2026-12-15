@@ -49,42 +49,46 @@ static const char *FS_GRID =
     "out vec4 o_col;\n"
     "uniform usampler2D u_cells;\n"
     "uniform sampler2D u_atlas;\n"
-    "uniform ivec2 u_res,u_pad,u_grid,u_cell;\n"
+    "uniform ivec2 u_res,u_pad,u_grid,u_cell,u_cursor_cell;\n"
+    "uniform vec2 u_inv_cell;\n"
     "uniform int u_atlas_cols,u_atlas_rgba,u_fx_mode,u_cursor_style;\n"
-    "uniform float u_font_gamma,u_font_boost,u_time;\n"
-    "uniform vec3 u_accent;\n"
+    "uniform float u_inv_atlas_cols,u_font_gamma,u_inv_gamma,u_font_boost,u_time;\n"
+    "uniform vec3 u_accent,u_cursor_bg,u_cursor_fg;\n"
     "vec4 unpack_rgba(uint v){\n"
-    " return vec4(float((v>>16u)&255u),float((v>>8u)&255u),float(v&255u),float((v>>24u)&255u))/255.0;\n"
+    " return vec4(float((v>>16u)&255u),float((v>>8u)&255u),float(v&255u),float((v>>24u)&255u))*(1.0/255.0);\n"
     "}\n"
     "void main(){\n"
     " ivec2 px=ivec2(int(gl_FragCoord.x),u_res.y-1-int(gl_FragCoord.y));\n"
     " ivec2 rel=px-u_pad;\n"
     " if(rel.x<0||rel.y<0)discard;\n"
-    " ivec2 cell=rel/u_cell;\n"
+    " ivec2 cell=ivec2((vec2(rel)+0.5)*u_inv_cell);\n"
     " if(cell.x>=u_grid.x||cell.y>=u_grid.y)discard;\n"
-    " ivec2 local=rel-cell*u_cell;\n"
     " uvec4 data=texelFetch(u_cells,cell,0);\n"
+    " bool is_cursor=(cell.x==u_cursor_cell.x&&cell.y==u_cursor_cell.y);\n"
+    " if(data.r==0xFFFFu&&data.b<0x01000000u&&data.a==0u&&!is_cursor)discard;\n"
+    " ivec2 local=rel-cell*u_cell;\n"
     " int gid=int(data.r&0xFFFFu);\n"
     " uint flags=data.r>>16u;\n"
     " vec4 fg=unpack_rgba(data.g);\n"
     " vec4 bg=unpack_rgba(data.b);\n"
-    " float fx_k=float(data.a&0xFFFFu)/65535.0;\n"
-    " if(u_fx_mode>0&&fx_k>0.001){\n"
+    " if(is_cursor&&u_cursor_style==0){\n"
+    "  bg=vec4(u_cursor_bg,1.0);\n"
+    "  fg=vec4(u_cursor_fg,1.0);\n"
+    " }else if(u_fx_mode>0&&data.a>0u){\n"
+    "  float fx_k=float(data.a&0xFFFFu)*(1.0/65535.0);\n"
     "  fg.rgb=mix(fg.rgb,vec3(0.84,0.98,1.0),fx_k*0.50);\n"
     "  bg.rgb=mix(bg.rgb,u_accent,fx_k*0.14);\n"
     "  bg.a=max(bg.a,fx_k*0.14);\n"
     " }\n"
-    " ivec2 slot=ivec2(gid%u_atlas_cols,gid/u_atlas_cols);\n"
-    " vec4 tex=texelFetch(u_atlas,slot*u_cell+local,0);\n"
     " bool is_color=(flags&4u)!=0u;\n"
-    " bool is_cursor=(flags&8u)!=0u;\n"
-    " bool is_under=(flags&1u)!=0u;\n"
-    " bool is_strike=(flags&2u)!=0u;\n"
-    " bool is_dunder=(flags&32u)!=0u;\n"
-    " bool is_curl=(flags&64u)!=0u;\n"
-    " bool is_over=(flags&128u)!=0u;\n"
-    " bool is_blink=(flags&256u)!=0u;\n"
     " bool is_hidden=(flags&512u)!=0u;\n"
+    " vec4 tex=vec4(0.0);\n"
+    " if(gid!=0xFFFF&&!is_hidden){\n"
+    "  int sy=int((float(gid)+0.5)*u_inv_atlas_cols);\n"
+    "  ivec2 slot=ivec2(gid-sy*u_atlas_cols,sy);\n"
+    "  tex=texelFetch(u_atlas,slot*u_cell+local,0);\n"
+    " }\n"
+    " bool is_blink=(flags&256u)!=0u;\n"
     " vec4 out_c=bg;\n"
     " if(is_color&&!is_hidden){\n"
     "  float ta=tex.a;\n"
@@ -92,29 +96,34 @@ static const char *FS_GRID =
     "  if(bg.a>0.01){out_c.rgb=mix(bg.rgb,tex.rgb,ta);out_c.a=max(bg.a,ta);}\n"
     "  else{out_c.rgb=tex.rgb;out_c.a=ta;}\n"
     " }else{\n"
-    "  float cov=is_hidden?0.0:((u_atlas_rgba!=0)?tex.a:tex.r);\n"
+    "  float cov=(gid==0xFFFF||is_hidden)?0.0:((u_atlas_rgba!=0)?tex.a:tex.r);\n"
     "  if(is_blink)cov*=0.25+0.75*(0.5+0.5*sin(u_time*4.5));\n"
-    "  if(is_under&&local.y==u_cell.y-2)cov=max(cov,1.0);\n"
-    "  if(is_dunder&&(local.y==u_cell.y-1||local.y==u_cell.y-3))cov=max(cov,1.0);\n"
-    "  if(is_curl){\n"
-    "   float wave=float(u_cell.y-2)+sin(float(px.x)*0.95)*1.15;\n"
-    "   float d=abs(float(local.y)-wave);\n"
-    "   if(d<1.1)cov=max(cov,1.0-d*0.75);\n"
+    "  if((flags&227u)!=0u){\n"
+    "   if((flags&1u)!=0u&&local.y==u_cell.y-2)cov=max(cov,1.0);\n"
+    "   if((flags&32u)!=0u&&(local.y==u_cell.y-1||local.y==u_cell.y-3))cov=max(cov,1.0);\n"
+    "   if((flags&64u)!=0u){\n"
+    "    float wave=float(u_cell.y-2)+sin(float(px.x)*0.95)*1.15;\n"
+    "    float d=abs(float(local.y)-wave);\n"
+    "    if(d<1.1)cov=max(cov,1.0-d*0.75);\n"
+    "   }\n"
+    "   if((flags&128u)!=0u&&local.y==0)cov=max(cov,1.0);\n"
+    "   if((flags&2u)!=0u&&local.y==u_cell.y/2)cov=max(cov,1.0);\n"
     "  }\n"
-    "  if(is_over&&local.y==0)cov=max(cov,1.0);\n"
-    "  if(is_strike&&local.y==u_cell.y/2)cov=max(cov,1.0);\n"
-    "  float g=max(u_font_gamma,0.5);\n"
     "  float c_adj=clamp(cov*u_font_boost,0.0,1.0);\n"
     "  if(bg.a>0.01){\n"
-    "   vec3 bg_lin=pow(max(bg.rgb,0.0),vec3(g));\n"
-    "   vec3 fg_lin=pow(max(fg.rgb,0.0),vec3(g));\n"
-    "   out_c.rgb=pow(mix(bg_lin,fg_lin,c_adj),vec3(1.0/g));\n"
-    "   out_c.a=max(bg.a,c_adj);\n"
+    "   if(c_adj<=0.001){out_c=bg;}\n"
+    "   else if(c_adj>=0.999){out_c=vec4(fg.rgb,1.0);}\n"
+    "   else{\n"
+    "    vec3 bg_lin=pow(max(bg.rgb,0.0),vec3(u_font_gamma));\n"
+    "    vec3 fg_lin=pow(max(fg.rgb,0.0),vec3(u_font_gamma));\n"
+    "    out_c.rgb=pow(mix(bg_lin,fg_lin,c_adj),vec3(u_inv_gamma));\n"
+    "    out_c.a=max(bg.a,c_adj);\n"
+    "   }\n"
     "  }else{\n"
-    "   if(c_adj>0.001){\n"
+    "   if(c_adj>0.001&&c_adj<0.999){\n"
     "    float fg_lum=dot(fg.rgb,vec3(0.299,0.587,0.114));\n"
     "    float bg_lum=dot(bg.rgb,vec3(0.299,0.587,0.114));\n"
-    "    float inv_g=(fg_lum>=bg_lum)?(1.0/g):g;\n"
+    "    float inv_g=(fg_lum>=bg_lum)?u_inv_gamma:u_font_gamma;\n"
     "    c_adj=pow(c_adj,inv_g);\n"
     "   }\n"
     "   out_c.rgb=fg.rgb;\n"
@@ -243,6 +252,7 @@ static void upload_atlas_slot(gpu_atlas_slot_t *s) {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, s->atlas.hdr.atlas_w, s->atlas.hdr.atlas_h, 0,
                      GL_RED, GL_UNSIGNED_BYTE, s->atlas.pixels);
     }
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     s->loaded = true;
 }
 
@@ -289,26 +299,61 @@ bool gpu_shared_init(gpu_shared_t *g, const char *initial_atlas_path) {
     g->locs_bg.u_bg_base = glGetUniformLocation(g->prog_bg, "u_bg_base");
     g->locs_bg.u_accent  = glGetUniformLocation(g->prog_bg, "u_accent");
 
-    g->locs_grid.u_cells        = glGetUniformLocation(g->prog_grid, "u_cells");
-    g->locs_grid.u_atlas        = glGetUniformLocation(g->prog_grid, "u_atlas");
-    g->locs_grid.u_res          = glGetUniformLocation(g->prog_grid, "u_res");
-    g->locs_grid.u_pad          = glGetUniformLocation(g->prog_grid, "u_pad");
-    g->locs_grid.u_grid         = glGetUniformLocation(g->prog_grid, "u_grid");
-    g->locs_grid.u_cell         = glGetUniformLocation(g->prog_grid, "u_cell");
-    g->locs_grid.u_atlas_cols   = glGetUniformLocation(g->prog_grid, "u_atlas_cols");
-    g->locs_grid.u_atlas_rgba   = glGetUniformLocation(g->prog_grid, "u_atlas_rgba");
-    g->locs_grid.u_fx_mode      = glGetUniformLocation(g->prog_grid, "u_fx_mode");
-    g->locs_grid.u_cursor_style = glGetUniformLocation(g->prog_grid, "u_cursor_style");
-    g->locs_grid.u_font_gamma   = glGetUniformLocation(g->prog_grid, "u_font_gamma");
-    g->locs_grid.u_font_boost   = glGetUniformLocation(g->prog_grid, "u_font_boost");
-    g->locs_grid.u_time         = glGetUniformLocation(g->prog_grid, "u_time");
-    g->locs_grid.u_accent       = glGetUniformLocation(g->prog_grid, "u_accent");
+    g->locs_grid.u_cells          = glGetUniformLocation(g->prog_grid, "u_cells");
+    g->locs_grid.u_atlas          = glGetUniformLocation(g->prog_grid, "u_atlas");
+    g->locs_grid.u_res            = glGetUniformLocation(g->prog_grid, "u_res");
+    g->locs_grid.u_pad            = glGetUniformLocation(g->prog_grid, "u_pad");
+    g->locs_grid.u_grid           = glGetUniformLocation(g->prog_grid, "u_grid");
+    g->locs_grid.u_cell           = glGetUniformLocation(g->prog_grid, "u_cell");
+    g->locs_grid.u_inv_cell       = glGetUniformLocation(g->prog_grid, "u_inv_cell");
+    g->locs_grid.u_atlas_cols     = glGetUniformLocation(g->prog_grid, "u_atlas_cols");
+    g->locs_grid.u_inv_atlas_cols = glGetUniformLocation(g->prog_grid, "u_inv_atlas_cols");
+    g->locs_grid.u_atlas_rgba     = glGetUniformLocation(g->prog_grid, "u_atlas_rgba");
+    g->locs_grid.u_fx_mode        = glGetUniformLocation(g->prog_grid, "u_fx_mode");
+    g->locs_grid.u_cursor_style   = glGetUniformLocation(g->prog_grid, "u_cursor_style");
+    g->locs_grid.u_cursor_cell    = glGetUniformLocation(g->prog_grid, "u_cursor_cell");
+    g->locs_grid.u_cursor_bg      = glGetUniformLocation(g->prog_grid, "u_cursor_bg");
+    g->locs_grid.u_cursor_fg      = glGetUniformLocation(g->prog_grid, "u_cursor_fg");
+    g->locs_grid.u_font_gamma     = glGetUniformLocation(g->prog_grid, "u_font_gamma");
+    g->locs_grid.u_inv_gamma      = glGetUniformLocation(g->prog_grid, "u_inv_gamma");
+    g->locs_grid.u_font_boost     = glGetUniformLocation(g->prog_grid, "u_font_boost");
+    g->locs_grid.u_time           = glGetUniformLocation(g->prog_grid, "u_time");
+    g->locs_grid.u_accent         = glGetUniformLocation(g->prog_grid, "u_accent");
 
     g->locs_hud.u_res        = glGetUniformLocation(g->prog_hud, "u_res");
     g->locs_hud.u_atlas      = glGetUniformLocation(g->prog_hud, "u_atlas");
     g->locs_hud.u_atlas_rgba = glGetUniformLocation(g->prog_hud, "u_atlas_rgba");
     g->locs_hud.u_font_gamma = glGetUniformLocation(g->prog_hud, "u_font_gamma");
     g->locs_hud.u_font_boost = glGetUniformLocation(g->prog_hud, "u_font_boost");
+
+    /* Upload compile-time constant uniforms once instead of every frame */
+    float bg_r  = ((CFG_COL_BG        >> 16) & 0xFFu) / 255.0f;
+    float bg_g  = ((CFG_COL_BG        >>  8) & 0xFFu) / 255.0f;
+    float bg_b  = ( CFG_COL_BG               & 0xFFu) / 255.0f;
+    float ac_r  = ((CFG_COL_ACCENT    >> 16) & 0xFFu) / 255.0f;
+    float ac_g  = ((CFG_COL_ACCENT    >>  8) & 0xFFu) / 255.0f;
+    float ac_b  = ( CFG_COL_ACCENT           & 0xFFu) / 255.0f;
+    float cbg_r = ((CFG_COL_CURSOR    >> 16) & 0xFFu) / 255.0f;
+    float cbg_g = ((CFG_COL_CURSOR    >>  8) & 0xFFu) / 255.0f;
+    float cbg_b = ( CFG_COL_CURSOR           & 0xFFu) / 255.0f;
+    float cfg_r = ((CFG_COL_CURSOR_FG >> 16) & 0xFFu) / 255.0f;
+    float cfg_g = ((CFG_COL_CURSOR_FG >>  8) & 0xFFu) / 255.0f;
+    float cfg_b = ( CFG_COL_CURSOR_FG        & 0xFFu) / 255.0f;
+
+    glUseProgram(g->prog_bg);
+    glUniform3f(g->locs_bg.u_bg_base, bg_r, bg_g, bg_b);
+    glUniform3f(g->locs_bg.u_accent,  ac_r, ac_g, ac_b);
+
+    glUseProgram(g->prog_grid);
+    glUniform1i(g->locs_grid.u_cells, 0);
+    glUniform1i(g->locs_grid.u_atlas, 1);
+    glUniform3f(g->locs_grid.u_cursor_bg, cbg_r, cbg_g, cbg_b);
+    glUniform3f(g->locs_grid.u_cursor_fg, cfg_r, cfg_g, cfg_b);
+    glUniform3f(g->locs_grid.u_accent,    ac_r,  ac_g,  ac_b);
+
+    glUseProgram(g->prog_hud);
+    glUniform1i(g->locs_hud.u_atlas, 1);
+    glUseProgram(0);
 
     glGenVertexArrays(1, &g->vao_empty);
 
@@ -395,11 +440,44 @@ bool gpu_win_init(gpu_win_t *gw) {
     return true;
 }
 
+static void gpu_win_free_bg_fbo(gpu_win_t *gw) {
+    if (gw->bg_fbo) { glDeleteFramebuffers(1, &gw->bg_fbo); gw->bg_fbo = 0; }
+    if (gw->bg_tex) { glDeleteTextures(1, &gw->bg_tex); gw->bg_tex = 0; }
+    gw->bg_fbo_w = 0;
+    gw->bg_fbo_h = 0;
+    gw->bg_cache_asset = NULL;
+}
+
 void gpu_win_destroy(gpu_win_t *gw) {
     if (!gw) return;
+    gpu_win_free_bg_fbo(gw);
     if (gw->tex_cells) glDeleteTextures(1, &gw->tex_cells);
     free(gw->cell_staging);
     memset(gw, 0, sizeof(*gw));
+}
+
+static bool gpu_ensure_bg_fbo(gpu_win_t *gw, int w, int h) {
+    if (gw->bg_fbo && gw->bg_tex && gw->bg_fbo_w == w && gw->bg_fbo_h == h) return true;
+    if (!gw->bg_fbo) glGenFramebuffers(1, &gw->bg_fbo);
+    if (!gw->bg_tex) glGenTextures(1, &gw->bg_tex);
+    glBindTexture(GL_TEXTURE_2D, gw->bg_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glBindFramebuffer(GL_FRAMEBUFFER, gw->bg_fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gw->bg_tex, 0);
+    GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (st != GL_FRAMEBUFFER_COMPLETE) {
+        gpu_win_free_bg_fbo(gw);
+        return false;
+    }
+    gw->bg_fbo_w = w;
+    gw->bg_fbo_h = h;
+    gw->bg_cache_asset = NULL;
+    return true;
 }
 
 void gpu_render_frame(gpu_shared_t *gs, gpu_win_t *gw, const vt_t *vt,
@@ -416,14 +494,19 @@ void gpu_render_frame(gpu_shared_t *gs, gpu_win_t *gw, const vt_t *vt,
 
     bool show_cur = rp->focused ? rp->cursor_blink_on : true;
     bool cell_fx_active = (rp->fx_mode != FX_OFF && vt_has_active_anim(vt, now_ms));
-    bool need_upload = vt_is_dirty(vt) ||
-                       cols != gw->tex_cols || rows != gw->tex_rows ||
-                       aidx != gw->last_atlas_idx ||
-                       show_cur != gw->last_show_cur ||
-                       rp->fx_mode != gw->last_fx_mode ||
-                       cell_fx_active || gw->had_cell_fx;
+    bool full_upload = (cols != gw->tex_cols || rows != gw->tex_rows ||
+                        aidx != gw->last_atlas_idx ||
+                        rp->fx_mode != gw->last_fx_mode ||
+                        cell_fx_active || gw->had_cell_fx);
 
-    if (need_upload) {
+    int dy0 = 0, dy1 = -1;
+    bool partial_upload = !full_upload && vt_dirty_rows(vt, &dy0, &dy1);
+    if (full_upload) {
+        dy0 = 0;
+        dy1 = rows - 1;
+    }
+
+    if (full_upload || partial_upload) {
         size_t need = (size_t)cols * (size_t)rows * 4u;
         if (need > gw->staging_cap) {
             uint32_t *nb = realloc(gw->cell_staging, need * sizeof(uint32_t));
@@ -431,15 +514,8 @@ void gpu_render_frame(gpu_shared_t *gs, gpu_win_t *gw, const vt_t *vt,
             gw->cell_staging = nb;
             gw->staging_cap  = need;
         }
-        vt_pack_gpu_cells(vt, atlas, gw->cell_staging, show_cur, now_ms, rp->fx_mode);
+        vt_pack_gpu_cells_rows(vt, atlas, gw->cell_staging, dy0, dy1, now_ms, rp->fx_mode);
     }
-
-    glViewport(0, 0, rp->fb_w, rp->fb_h);
-    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
-
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 
     float bg_r = ((CFG_COL_BG >> 16) & 0xFFu) / 255.0f;
     float bg_g = ((CFG_COL_BG >>  8) & 0xFFu) / 255.0f;
@@ -448,74 +524,143 @@ void gpu_render_frame(gpu_shared_t *gs, gpu_win_t *gw, const vt_t *vt,
     float ac_g = ((CFG_COL_ACCENT >>  8) & 0xFFu) / 255.0f;
     float ac_b = ( CFG_COL_ACCENT        & 0xFFu) / 255.0f;
 
-    /* ── Pass 1: Background (Shared GIF Stream / GIF Array / GLSL Shader / Solid) ── */
-    glBindVertexArray(gs->vao_empty);
-    if (rp->bg_asset && rp->bg_asset->kind == BG_KIND_GIF_STREAM && gs->bg_cache.prog_gif_2d) {
-        bg_asset_sync_stream(rp->bg_asset, now_ms);
-        const bg_gif_locs_t *L = &gs->bg_cache.locs_gif_2d;
-        glActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_2D, rp->bg_asset->tex_2d);
-        glUseProgram(gs->bg_cache.prog_gif_2d);
-        glUniform1i(L->u_gif, 2);
-        glUniform2f(L->u_res, (float)rp->fb_w, (float)rp->fb_h);
-        glUniform2f(L->u_img_size, (float)rp->bg_asset->img_w, (float)rp->bg_asset->img_h);
-        glUniform1f(L->u_opacity, rp->opacity);
-        glUniform1f(L->u_bg_dim, rp->bg_dim);
-        glUniform2f(L->u_parallax, rp->parallax_x, rp->parallax_y);
-        glUniform3f(L->u_bg_base, bg_r, bg_g, bg_b);
-        glDrawArrays(GL_TRIANGLES, 0, 3);
-    } else if (rp->bg_asset && rp->bg_asset->kind == BG_KIND_GIF && gs->bg_cache.prog_gif) {
-        const bg_gif_locs_t *L = &gs->bg_cache.locs_gif;
-        int frame = bg_asset_frame_at(rp->bg_asset, rp->elapsed_ms);
-        glActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_2D_ARRAY, rp->bg_asset->tex_array);
-        glUseProgram(gs->bg_cache.prog_gif);
-        glUniform1i(L->u_gif, 2);
-        glUniform1f(L->u_layer, (float)frame);
-        glUniform2f(L->u_res, (float)rp->fb_w, (float)rp->fb_h);
-        glUniform2f(L->u_img_size, (float)rp->bg_asset->img_w, (float)rp->bg_asset->img_h);
-        glUniform1f(L->u_opacity, rp->opacity);
-        glUniform1f(L->u_bg_dim, rp->bg_dim);
-        glUniform2f(L->u_parallax, rp->parallax_x, rp->parallax_y);
-        glUniform3f(L->u_bg_base, bg_r, bg_g, bg_b);
-        glDrawArrays(GL_TRIANGLES, 0, 3);
-    } else if (rp->bg_asset && rp->bg_asset->kind == BG_KIND_SHADER && rp->bg_asset->prog) {
-        const bg_shader_locs_t *L = &rp->bg_asset->locs;
-        glUseProgram(rp->bg_asset->prog);
-        glUniform2f(L->u_res, (float)rp->fb_w, (float)rp->fb_h);
-        glUniform1f(L->u_time, rp->time_sec);
-        glUniform1f(L->u_opacity, rp->opacity);
-        glUniform1f(L->u_bg_dim, rp->bg_dim);
-        glUniform2f(L->u_parallax, rp->parallax_x, rp->parallax_y);
-        glUniform3f(L->u_bg_base, bg_r, bg_g, bg_b);
-        glUniform3f(L->u_accent, ac_r, ac_g, ac_b);
-        glDrawArrays(GL_TRIANGLES, 0, 3);
-    } else {
-        const gpu_bg_locs_t *L = &gs->locs_bg;
-        glUseProgram(gs->prog_bg);
-        glUniform1f(L->u_opacity, rp->opacity);
-        glUniform1i(L->u_fx_mode, (int)rp->fx_mode);
-        glUniform3f(L->u_bg_base, bg_r, bg_g, bg_b);
-        glUniform3f(L->u_accent, ac_r, ac_g, ac_b);
-        glDrawArrays(GL_TRIANGLES, 0, 3);
+    /* ── Pass 1: Background (Opaque write: GL_BLEND disabled!) ── */
+    glViewport(0, 0, rp->fb_w, rp->fb_h);
+    glDisable(GL_BLEND);
+
+    int lowres_div = 0;
+    if (rp->bg_asset && rp->bg_asset->kind == BG_KIND_SHADER && rp->bg_asset->prog) {
+        if (rp->bg_asset->shader_preset == 1)      lowres_div = 3; /* nebula: 9x fewer shader px */
+        else if (rp->bg_asset->shader_preset == 4) lowres_div = 4; /* aurora: 16x fewer shader px */
+    }
+    if (lowres_div == 0 && gw->bg_fbo) {
+        gpu_win_free_bg_fbo(gw);
     }
 
-    /* ── Pass 2: Terminal Cell-Grid (1 Draw Call; re-upload only when dirty!) ── */
+    if (!rp->bg_asset && rp->fx_mode == FX_OFF) {
+        /* Solid backdrop: pure hardware clear, ZERO shader & ZERO draw call! */
+        glClearColor(bg_r * rp->opacity, bg_g * rp->opacity, bg_b * rp->opacity, rp->opacity);
+        glClear(GL_COLOR_BUFFER_BIT);
+    } else if (lowres_div > 0) {
+        int bw = rp->fb_w / lowres_div;
+        int bh = rp->fb_h / lowres_div;
+        if (bw < 64) bw = rp->fb_w;
+        if (bh < 64) bh = rp->fb_h;
+        if (gpu_ensure_bg_fbo(gw, bw, bh)) {
+            bool cache_hit = (gw->bg_cache_asset == rp->bg_asset &&
+                              gw->bg_cache_ms == rp->bg_time_ms &&
+                              gw->bg_cache_dim == rp->bg_dim &&
+                              gw->bg_cache_opacity == rp->opacity &&
+                              gw->bg_cache_px == rp->parallax_x &&
+                              gw->bg_cache_py == rp->parallax_y);
+            if (!cache_hit) {
+                const bg_shader_locs_t *L = &rp->bg_asset->locs;
+                glBindFramebuffer(GL_FRAMEBUFFER, gw->bg_fbo);
+                glViewport(0, 0, bw, bh);
+                glBindVertexArray(gs->vao_empty);
+                glUseProgram(rp->bg_asset->prog);
+                glUniform2f(L->u_res, (float)rp->fb_w, (float)rp->fb_h);
+                glUniform1f(L->u_time, (float)rp->bg_time_ms * 0.001f);
+                glUniform1f(L->u_opacity, rp->opacity);
+                glUniform1f(L->u_bg_dim, rp->bg_dim);
+                glUniform2f(L->u_parallax, rp->parallax_x, rp->parallax_y);
+                glUniform3f(L->u_bg_base, bg_r, bg_g, bg_b);
+                glUniform3f(L->u_accent, ac_r, ac_g, ac_b);
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+                gw->bg_cache_asset   = rp->bg_asset;
+                gw->bg_cache_ms      = rp->bg_time_ms;
+                gw->bg_cache_dim     = rp->bg_dim;
+                gw->bg_cache_opacity = rp->opacity;
+                gw->bg_cache_px      = rp->parallax_x;
+                gw->bg_cache_py      = rp->parallax_y;
+                glViewport(0, 0, rp->fb_w, rp->fb_h);
+            }
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, gw->bg_fbo);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+            glBlitFramebuffer(0, 0, bw, bh, 0, 0, rp->fb_w, rp->fb_h,
+                              GL_COLOR_BUFFER_BIT, GL_LINEAR);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        } else {
+            const bg_shader_locs_t *L = &rp->bg_asset->locs;
+            glBindVertexArray(gs->vao_empty);
+            glUseProgram(rp->bg_asset->prog);
+            glUniform2f(L->u_res, (float)rp->fb_w, (float)rp->fb_h);
+            glUniform1f(L->u_time, (float)rp->bg_time_ms * 0.001f);
+            glUniform1f(L->u_opacity, rp->opacity);
+            glUniform1f(L->u_bg_dim, rp->bg_dim);
+            glUniform2f(L->u_parallax, rp->parallax_x, rp->parallax_y);
+            glUniform3f(L->u_bg_base, bg_r, bg_g, bg_b);
+            glUniform3f(L->u_accent, ac_r, ac_g, ac_b);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        }
+    } else {
+        glBindVertexArray(gs->vao_empty);
+        if (rp->bg_asset && rp->bg_asset->kind == BG_KIND_GIF_STREAM && gs->bg_cache.prog_gif_2d) {
+            const bg_gif_locs_t *L = &gs->bg_cache.locs_gif_2d;
+            glActiveTexture(GL_TEXTURE2);
+            glBindTexture(GL_TEXTURE_2D, rp->bg_asset->tex_2d);
+            glUseProgram(gs->bg_cache.prog_gif_2d);
+            glUniform1i(L->u_gif, 2);
+            glUniform2f(L->u_res, (float)rp->fb_w, (float)rp->fb_h);
+            glUniform2f(L->u_img_size, (float)rp->bg_asset->img_w, (float)rp->bg_asset->img_h);
+            glUniform1f(L->u_opacity, rp->opacity);
+            glUniform1f(L->u_bg_dim, rp->bg_dim);
+            glUniform2f(L->u_parallax, rp->parallax_x, rp->parallax_y);
+            glUniform3f(L->u_bg_base, bg_r, bg_g, bg_b);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        } else if (rp->bg_asset && rp->bg_asset->kind == BG_KIND_GIF && gs->bg_cache.prog_gif) {
+            const bg_gif_locs_t *L = &gs->bg_cache.locs_gif;
+            int frame = bg_asset_frame_at(rp->bg_asset, rp->bg_time_ms);
+            glActiveTexture(GL_TEXTURE2);
+            glBindTexture(GL_TEXTURE_2D_ARRAY, rp->bg_asset->tex_array);
+            glUseProgram(gs->bg_cache.prog_gif);
+            glUniform1i(L->u_gif, 2);
+            glUniform1f(L->u_layer, (float)frame);
+            glUniform2f(L->u_res, (float)rp->fb_w, (float)rp->fb_h);
+            glUniform2f(L->u_img_size, (float)rp->bg_asset->img_w, (float)rp->bg_asset->img_h);
+            glUniform1f(L->u_opacity, rp->opacity);
+            glUniform1f(L->u_bg_dim, rp->bg_dim);
+            glUniform2f(L->u_parallax, rp->parallax_x, rp->parallax_y);
+            glUniform3f(L->u_bg_base, bg_r, bg_g, bg_b);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        } else if (rp->bg_asset && rp->bg_asset->kind == BG_KIND_SHADER && rp->bg_asset->prog) {
+            const bg_shader_locs_t *L = &rp->bg_asset->locs;
+            glUseProgram(rp->bg_asset->prog);
+            glUniform2f(L->u_res, (float)rp->fb_w, (float)rp->fb_h);
+            glUniform1f(L->u_time, (float)rp->bg_time_ms * 0.001f);
+            glUniform1f(L->u_opacity, rp->opacity);
+            glUniform1f(L->u_bg_dim, rp->bg_dim);
+            glUniform2f(L->u_parallax, rp->parallax_x, rp->parallax_y);
+            glUniform3f(L->u_bg_base, bg_r, bg_g, bg_b);
+            glUniform3f(L->u_accent, ac_r, ac_g, ac_b);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        } else {
+            const gpu_bg_locs_t *L = &gs->locs_bg;
+            glUseProgram(gs->prog_bg);
+            glUniform1f(L->u_opacity, rp->opacity);
+            glUniform1i(L->u_fx_mode, (int)rp->fx_mode);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        }
+    }
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+
+    /* ── Pass 2: Terminal Cell-Grid (1 Draw Call; partial-row upload only!) ── */
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, gw->tex_cells);
-    if (need_upload) {
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    if (full_upload || partial_upload) {
         if (cols != gw->tex_cols || rows != gw->tex_rows) {
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32UI, cols, rows, 0,
                          GL_RGBA_INTEGER, GL_UNSIGNED_INT, gw->cell_staging);
             gw->tex_cols = cols;
             gw->tex_rows = rows;
         } else {
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, cols, rows,
-                            GL_RGBA_INTEGER, GL_UNSIGNED_INT, gw->cell_staging);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, dy0, cols, dy1 - dy0 + 1,
+                            GL_RGBA_INTEGER, GL_UNSIGNED_INT,
+                            gw->cell_staging + (size_t)dy0 * (size_t)cols * 4u);
         }
         gw->last_atlas_idx = aidx;
-        gw->last_show_cur  = show_cur;
         gw->last_fx_mode   = rp->fx_mode;
         gw->had_cell_fx    = cell_fx_active;
     }
@@ -523,29 +668,59 @@ void gpu_render_frame(gpu_shared_t *gs, gpu_win_t *gw, const vt_t *vt,
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, aslot->tex);
 
+    int cur_x = -1, cur_y = -1;
+    if (show_cur && vt_cursor_visible(vt) && rp->view_offset == 0) {
+        vt_cursor_pos(vt, &cur_x, &cur_y);
+    }
+    float fg_gamma = (rp->font_gamma > 0.5f) ? rp->font_gamma : 0.5f;
+
     const gpu_grid_locs_t *G = &gs->locs_grid;
     glUseProgram(gs->prog_grid);
-    glUniform1i(G->u_cells, 0);
-    glUniform1i(G->u_atlas, 1);
     glUniform2i(G->u_res, rp->fb_w, rp->fb_h);
     glUniform2i(G->u_pad, rp->pad_x, rp->pad_y);
     glUniform2i(G->u_grid, cols, rows);
     glUniform2i(G->u_cell, atlas->hdr.cell_w, atlas->hdr.cell_h);
+    glUniform2f(G->u_inv_cell, 1.0f / (float)atlas->hdr.cell_w, 1.0f / (float)atlas->hdr.cell_h);
+    glUniform2i(G->u_cursor_cell, cur_x, cur_y);
     glUniform1i(G->u_atlas_cols, atlas->hdr.cols);
+    glUniform1f(G->u_inv_atlas_cols, 1.0f / (float)atlas->hdr.cols);
     glUniform1i(G->u_atlas_rgba, atlas_rgba ? 1 : 0);
     glUniform1i(G->u_fx_mode, (int)rp->fx_mode);
     glUniform1i(G->u_cursor_style, rp->cursor_style);
-    glUniform1f(G->u_font_gamma, rp->font_gamma);
+    glUniform1f(G->u_font_gamma, fg_gamma);
+    glUniform1f(G->u_inv_gamma, 1.0f / fg_gamma);
     glUniform1f(G->u_font_boost, rp->font_boost);
     glUniform1f(G->u_time, rp->time_sec);
-    glUniform3f(G->u_accent, ac_r, ac_g, ac_b);
     glBindVertexArray(gs->vao_empty);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
 
-    /* ── Pass 3: GPU HUD + Typing Particles + Bell Rim + Menu + Search ──── */
+    int grid_w = cols * atlas->hdr.cell_w;
+    int grid_h = rows * atlas->hdr.cell_h;
+    int sc_x = rp->pad_x;
+    int sc_y = rp->fb_h - rp->pad_y - grid_h;
+    int sc_w = grid_w;
+    int sc_h = grid_h;
+    if (sc_y < 0) { sc_h += sc_y; sc_y = 0; }
+    if (sc_x + sc_w > rp->fb_w) sc_w = rp->fb_w - sc_x;
+    if (sc_w > 0 && sc_h > 0) {
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(sc_x, sc_y, sc_w, sc_h);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glDisable(GL_SCISSOR_TEST);
+    }
+
+    /* ── Pass 3: GPU HUD + Typing Particles + Selection + Bell Rim + Menu + Search ── */
+    bool any_hud = (rp->bell_alpha > 0.01f) ||
+                   (rp->parts && rp->parts->any_active) ||
+                   (rp->sel && rp->sel->active) ||
+                   (rp->sb_count > 0 && (rp->view_offset > 0 || rp->scroll_vis > 0.01f)) ||
+                   (rp->search && rp->search->active) ||
+                   (rp->toast && rp->toast->msg[0] && now_ms < rp->toast->until_ms) ||
+                   (rp->menu && rp->menu->open);
+    if (!any_hud) return;
+
     hud_build_overlay(&gs->hud_batch, atlas, rp->fb_w, rp->fb_h, rp->pad_x, rp->pad_y,
                       rows, rp->view_offset, rp->sb_count, rp->scroll_vis, rp->bell_alpha,
-                      rp->parts, rp->menu, rp->search, rp->search_cur, rp->search_tot,
+                      rp->parts, rp->sel, rp->menu, rp->search, rp->search_cur, rp->search_tot,
                       rp->toast, now_ms);
 
     if (gs->hud_batch.count > 0) {
@@ -555,7 +730,6 @@ void gpu_render_frame(gpu_shared_t *gs, gpu_win_t *gw, const vt_t *vt,
 
         glUseProgram(gs->prog_hud);
         glUniform2f(H->u_res, (float)rp->fb_w, (float)rp->fb_h);
-        glUniform1i(H->u_atlas, 1);
         glUniform1i(H->u_atlas_rgba, atlas_rgba ? 1 : 0);
         glUniform1f(H->u_font_gamma, rp->font_gamma);
         glUniform1f(H->u_font_boost, rp->font_boost);

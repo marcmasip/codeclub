@@ -9,6 +9,10 @@
   <em>“Understanding over abstraction · Intent over excess”</em>
 </p>
 
+<p align="center">
+  <img src="../../media/club-xterm-helpnice.png" alt="club-xterm running --helpnice over the procedural grid shader with an Alt+Drag rectangular selection frame, live counter tab, and GPU HUD context menu open" width="760" />
+</p>
+
 ---
 
 ## Why build yet another terminal?
@@ -37,7 +41,7 @@ Modern GPU terminals are nice, right up until you notice a 50 MB binary, 40 shar
 Four deliberate engineering shortcuts that cover 99% of daily terminal life at 1% of the complexity:
 
 1. **Single-Draw-Call Cell-Grid Shader (`GL_RGBA32UI`)**  
-   No CPU vertex buffers, no quad tessellation, no geometry rebuilds on resize. The visible grid (`cols × rows`) is uploaded as an integer texture; **one fullscreen fragment shader** computes the cell under each pixel, fetches the exact glyph via integer `texelFetch` (zero UV bleed), and composites Bold, Italic, Undercurl, Blink, Overline, Strikethrough, and Color Emojis in one shot.
+   No CPU vertex buffers, no quad tessellation, no geometry rebuilds on resize. Only dirty rows are re-uploaded via `glTexSubImage2D` while the cursor is driven directly by shader uniforms; **one fullscreen fragment shader** computes the cell under each pixel, fetches the exact glyph via integer `texelFetch` (zero UV bleed), and composites Bold, Italic, Undercurl, Blink, Overline, Strikethrough, and Color Emojis in one shot.
 
 2. **Offline-Baked Font & Emoji Atlases (`.catlas` v2)**  
    Font shaping doesn't need to happen on every frame of your life. Bake your favorite monospace font once — via our CLI baker or straight in a web browser (`tools/bake_font.html`) — into a binary `.catlas` containing **Regular, Bold, Italic, and 1,273 full-color Noto emojis** (yes, including the parrot 🦜). At runtime `club-xterm` just `mmap()`s the file and uploads it to the GPU in < 1 ms. Zero FreeType, zero HarfBuzz, zero Fontconfig linked into the terminal.
@@ -46,9 +50,9 @@ Four deliberate engineering shortcuts that cover 99% of daily terminal life at 1
    The first `club-xterm` opens a Unix socket (`$XDG_RUNTIME_DIR/club-xterm-<DISPLAY>.sock`) and creates **one `EGLContext`**. Every subsequent `club-xterm` invocation forwards its CLI flags (`--bg`, `--dim`, `--icon`, `--title`, `--cwd`, `-e`…) in **~2 ms** and exits. All windows live in one `poll()` loop sharing the exact same font atlas textures and ref-counted background cache in VRAM. Close the first window and the rest keep running seamlessly; close the last window and the daemon cleans up its socket and exits. *(Pass `--standalone` whenever you want an isolated process.)*
 
 4. **Hybrid Animated GIF & GLSL Background Engine**  
-   - **4 built-in procedural GLSL shaders** (`shader:nebula`, `shader:aurora`, `shader:grid`, `shader:matrix`) + load any custom `.glsl` file — **0 MB VRAM**.
+   - **4 built-in procedural GLSL shaders** (`shader:nebula`, `shader:aurora`, `shader:grid`, `shader:matrix`) + load any custom `.glsl` file — smooth shaders render into a cached low-res FBO, and unfocused/idle windows drop to **0% CPU/GPU**.
    - **Self-contained GIF87a/89a LZW decoder** (zero external libs): compact GIFs live in a `GL_TEXTURE_2D_ARRAY` (0% CPU playback), while long/HD GIFs automatically switch to single-texture streaming (~2 MB VRAM for unlimited frames).
-   - **GPU typing particles** batched right into Pass 3 alongside the HUD (0 extra draw calls).
+   - **GPU typing particles & precision selection HUD** batched right into Pass 3 alongside the menu (0 extra draw calls).
 
 ---
 
@@ -56,7 +60,7 @@ Four deliberate engineering shortcuts that cover 99% of daily terminal life at 1
 
 - **Typography & Console Effects**: `Hack` Regular/Bold/Italic + 1,273 color emojis, perceptual sRGB stem-darkening (`--font-gamma` / `--font-boost`), instant crisp per-window zoom (`12 / 14 / 15 / 16 / 18 px`), `SGR` Bold (with bold-is-bright), Dim, Italic, Underline, Double Underline (`4:2`), Curly Undercurl (`4:3` for Neovim LSP), smooth Blink, Reverse, Hidden, Strikethrough, Overline, and `DECSCUSR` dynamic cursor shapes (block / bar / underline for `vim`/`neovim`/`fish`).
 - **GPU HUD Context Menu (zero GTK)**: Opens on right-click in < 0.5 ms with **automatic mnemonic shortcut assignment by item name** — press the underlined letter (`C` Copy, `P` Paste, `F` Find, `O` Open URL…) to trigger immediately.
-- **Rock-Solid Copy & Paste**: Full X11 ICCCM `CLIPBOARD` + `PRIMARY` with `UTF8_STRING`, `TARGETS`, **`INCR`** (huge pastes without truncation), **Bracketed Paste**, **`OSC 52`** (copy straight from `tmux`/`neovim`/`ssh`), char / word / logical wrapped-line / `Alt+drag` rectangular block selection.
+- **Rock-Solid Copy & Paste + Precision Selection HUD**: Full X11 ICCCM `CLIPBOARD` + `PRIMARY` with `UTF8_STRING`, `TARGETS`, **`INCR`** (huge pastes without truncation), **Bracketed Paste**, **`OSC 52`** (copy straight from `tmux`/`neovim`/`ssh`), char / word / logical wrapped-line / `Alt+drag` rectangular block selection framed with corner L-brackets and an attached live counter tab (`RECT 2x43 | 79 ch`, `WORD`, `LINE`, `2L`).
 - **Scrollback Discipline**: 10,000-line ring buffer, viewport pin when reading logs (new output won't yank you away), incremental case-insensitive search (`Ctrl+Shift+F`), SGR mouse reporting (`1000/1002/1003/1006`) with universal `Shift+Mouse` bypass for `tmux`/`vim`, Visual Bell rim glow, and custom window icons (`logo.png` by default or `--icon 🦜` / `🐳` / `🔥` straight from the emoji atlas!).
 
 ---
@@ -126,6 +130,9 @@ Three simple layers (each overrides the previous):
    bg = shader:nebula
    dim = 0.62
    opacity = 0.94
+   bg_pause_unfocused = true # pause BG animation when unfocused (0% CPU/GPU)
+   bg_idle_ms = 0            # 0 = keep animated BG running while focused (e.g. 8000 to pause after 8s idle)
+   cursor_blink = true       # false for steady cursor (auto-settles after 8s idle)
    fx = off                  # off | subtle | full | crt
    particles = true          # GPU typing sparks (on by default)
    font_gamma = 1.42
@@ -149,7 +156,7 @@ Three simple layers (each overrides the previous):
 
 ## Part of `codeclub`
 
-Built as the native X11 companion to `club-term` inside [codeclub](../../README.md). Install as an official package with:
+Built as the native X11 companion to `club-term` inside [codeclub](../../../README.md). Install as an official package with:
 
 ```bash
 ./desktop/install.sh gui club_xterm

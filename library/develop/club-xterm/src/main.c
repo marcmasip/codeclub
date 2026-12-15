@@ -18,6 +18,9 @@ void opts_init_defaults(win_opts_t *o) {
     o->font_boost = CFG_FONT_BOOST;
     o->fx_mode    = (fx_mode_t)CFG_FX_DEFAULT;
     o->particles  = (CFG_PARTICLES_DEFAULT != 0);
+    o->bg_pause_unfocused = (CFG_BG_PAUSE_UNFOCUSED != 0);
+    o->cursor_blink       = (CFG_CURSOR_BLINK != 0);
+    o->bg_idle_ms         = CFG_BG_IDLE_PAUSE_MS;
     o->standalone = false;
     snprintf(o->bg_spec, sizeof(o->bg_spec), "%s", CFG_BG_DEFAULT);
     snprintf(o->icon_spec, sizeof(o->icon_spec), "logo");
@@ -37,6 +40,8 @@ static void print_usage(const char *prog) {
             "  --font-gamma <0.6..2.2>      Font stem darkening gamma (default %.2f)\n"
             "  --font-boost <0.8..1.5>      Font contrast boost (default %.2f)\n"
             "  --particles / --no-particles Toggle GPU typing sparks (default %s)\n"
+            "  --bg-idle <ms>               Pause animated BG after N ms idle, 0=never (default %u)\n"
+            "  --no-cursor-blink            Use steady non-blinking cursor\n"
             "  --cols <N> / --rows <N>      Initial grid size (default %dx%d)\n"
             "  --opacity <0..1>             Window opacity under compositor (default %.2f)\n"
             "  --parallax <0..1>            Parallax strength (default %.2f)\n"
@@ -61,6 +66,7 @@ static void print_usage(const char *prog) {
             CLUB_XTERM_VERSION, prog,
             (double)CFG_BG_DIM, (double)CFG_FONT_GAMMA, (double)CFG_FONT_BOOST,
             CFG_PARTICLES_DEFAULT ? "on" : "off",
+            CFG_BG_IDLE_PAUSE_MS,
             CFG_DEFAULT_COLS, CFG_DEFAULT_ROWS,
             (double)CFG_BG_OPACITY, (double)CFG_PARALLAX_STRENGTH);
 }
@@ -135,6 +141,11 @@ int main(int argc, char **argv) {
             opts.particles = true;
         } else if (strcmp(argv[i], "--no-particles") == 0) {
             opts.particles = false;
+        } else if (strcmp(argv[i], "--bg-idle") == 0 && i + 1 < argc) {
+            int ms = atoi(argv[++i]);
+            opts.bg_idle_ms = (ms > 0) ? (uint32_t)ms : 0u;
+        } else if (strcmp(argv[i], "--no-cursor-blink") == 0) {
+            opts.cursor_blink = false;
         } else if (strcmp(argv[i], "--standalone") == 0) {
             opts.standalone = true;
         } else if (strcmp(argv[i], "--cols") == 0 && i + 1 < argc) {

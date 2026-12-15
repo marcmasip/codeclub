@@ -442,7 +442,231 @@ void fx_parts_update(fx_parts_t *fp, uint64_t now_ms) {
 }
 
 /* ============================================================================
- * Build Complete Pass-3 Overlay Batch (Particles, Scrollbar, Search, Menu, Toast)
+ * Selection Frame + Live Counter Tab ("Solapa")
+ * ============================================================================ */
+
+static void batch_corner_tl(hud_batch_t *b, float x, float y, float arm, uint32_t rgb, float a) {
+    batch_rect(b, x, y, arm, 2.0f, rgb, a);
+    batch_rect(b, x, y + 2.0f, 2.0f, arm - 2.0f, rgb, a);
+}
+
+static void batch_corner_tr(hud_batch_t *b, float x1, float y, float arm, uint32_t rgb, float a) {
+    batch_rect(b, x1 - arm, y, arm, 2.0f, rgb, a);
+    batch_rect(b, x1 - 2.0f, y + 2.0f, 2.0f, arm - 2.0f, rgb, a);
+}
+
+static void batch_corner_bl(hud_batch_t *b, float x, float y1, float arm, uint32_t rgb, float a) {
+    batch_rect(b, x, y1 - 2.0f, arm, 2.0f, rgb, a);
+    batch_rect(b, x, y1 - arm, 2.0f, arm - 2.0f, rgb, a);
+}
+
+static void batch_corner_br(hud_batch_t *b, float x1, float y1, float arm, uint32_t rgb, float a) {
+    batch_rect(b, x1 - arm, y1 - 2.0f, arm, 2.0f, rgb, a);
+    batch_rect(b, x1 - 2.0f, y1 - arm, 2.0f, arm - 2.0f, rgb, a);
+}
+
+static void hud_draw_selection(hud_batch_t *b, const catlas_t *atlas,
+                               int fb_w, int fb_h, int pad_x, int pad_y,
+                               int rows, const vt_sel_info_t *sel) {
+    if (!sel || !sel->active || sel->term_cols <= 0 || rows <= 0) return;
+
+    int vis_y0 = sel->sy0 < 0 ? 0 : sel->sy0;
+    int vis_y1 = sel->sy1 >= rows ? (rows - 1) : sel->sy1;
+    if (vis_y0 > vis_y1) return;
+
+    int cw = atlas->hdr.cell_w;
+    int ch = atlas->hdr.cell_h;
+    bool is_rect = (sel->mode == SEL_RECT);
+    uint32_t accent = is_rect ? CFG_COL_GOLD : CFG_COL_ACCENT;
+    float border_a  = sel->dragging ? 0.90f : 0.65f;
+    float corner_a  = sel->dragging ? 1.00f : 0.88f;
+    float wash_a    = is_rect ? (sel->dragging ? 0.11f : 0.06f) : (sel->dragging ? 0.06f : 0.03f);
+
+    bool top_vis = (sel->sy0 >= 0);
+    bool bot_vis = (sel->sy1 < rows);
+
+    float gx0 = (float)pad_x;
+    float gx1 = (float)(pad_x + sel->term_cols * cw);
+    float tab_anchor_x = gx0 - 1.0f;
+    float tab_top_y    = (float)(pad_y + vis_y0 * ch) - 1.0f;
+    float tab_bot_y    = (float)(pad_y + (vis_y1 + 1) * ch) + 1.0f;
+
+    if (is_rect || vis_y0 == vis_y1) {
+        int c0 = (is_rect || vis_y0 == sel->sy0) ? sel->x0 : 0;
+        int c1 = (is_rect || vis_y0 == sel->sy1) ? sel->x1 : (sel->term_cols - 1);
+        float rx = (float)(pad_x + c0 * cw);
+        float ry = (float)(pad_y + vis_y0 * ch);
+        float rw = (float)((c1 - c0 + 1) * cw);
+        float rh = (float)((vis_y1 - vis_y0 + 1) * ch);
+
+        /* Subtle inner tint wash */
+        batch_rect(b, rx, ry, rw, rh, accent, wash_a);
+
+        /* Outset 1px frame */
+        float fx = rx - 1.0f, fy = ry - 1.0f, fw = rw + 2.0f, fh = rh + 2.0f;
+        if (top_vis) batch_rect(b, fx, fy, fw, 1.0f, accent, border_a);
+        if (bot_vis) batch_rect(b, fx, fy + fh - 1.0f, fw, 1.0f, accent, border_a);
+        batch_rect(b, fx, fy, 1.0f, fh, accent, border_a);
+        batch_rect(b, fx + fw - 1.0f, fy, 1.0f, fh, accent, border_a);
+
+        /* Precision corner L-brackets */
+        float arm = 6.0f;
+        if (fw * 0.4f < arm) arm = fw * 0.4f;
+        if (fh * 0.4f < arm) arm = fh * 0.4f;
+        if (arm >= 3.0f) {
+            if (top_vis) {
+                batch_corner_tl(b, fx, fy, arm, accent, corner_a);
+                batch_corner_tr(b, fx + fw, fy, arm, accent, corner_a);
+            }
+            if (bot_vis) {
+                batch_corner_bl(b, fx, fy + fh, arm, accent, corner_a);
+                batch_corner_br(b, fx + fw, fy + fh, arm, accent, corner_a);
+            }
+        }
+
+        tab_anchor_x = fx;
+        tab_top_y    = fy;
+        tab_bot_y    = fy + fh;
+    } else if (sel->sy1 == sel->sy0 + 1 && sel->x1 < sel->x0) {
+        /* Disjoint 2-row linear selection: two clean framed spans */
+        float rx0 = (float)(pad_x + sel->x0 * cw);
+        float ry0 = (float)(pad_y + sel->sy0 * ch);
+        float rw0 = gx1 - rx0;
+        batch_rect(b, rx0, ry0, rw0, (float)ch, accent, wash_a);
+        batch_border(b, rx0 - 1.0f, ry0 - 1.0f, rw0 + 2.0f, (float)ch + 2.0f, accent, border_a);
+        batch_corner_tl(b, rx0 - 1.0f, ry0 - 1.0f, 5.0f, accent, corner_a);
+
+        float rx1 = gx0;
+        float ry1 = (float)(pad_y + sel->sy1 * ch);
+        float rw1 = (float)((sel->x1 + 1) * cw);
+        batch_rect(b, rx1, ry1, rw1, (float)ch, accent, wash_a);
+        batch_border(b, rx1 - 1.0f, ry1 - 1.0f, rw1 + 2.0f, (float)ch + 2.0f, accent, border_a);
+        batch_corner_br(b, rx1 + rw1 + 1.0f, ry1 + (float)ch + 1.0f, 5.0f, accent, corner_a);
+
+        tab_anchor_x = rx0 - 1.0f;
+        tab_top_y    = ry0 - 1.0f;
+        tab_bot_y    = ry1 + (float)ch + 1.0f;
+    } else {
+        /* Contiguous multi-line linear selection polygon */
+        float sx_start = (vis_y0 == sel->sy0) ? (float)(pad_x + sel->x0 * cw) : gx0;
+        float sx_end   = (vis_y1 == sel->sy1) ? (float)(pad_x + (sel->x1 + 1) * cw) : gx1;
+        float top_y    = (float)(pad_y + vis_y0 * ch);
+        float bot_y    = (float)(pad_y + (vis_y1 + 1) * ch);
+        float row0_bot = (float)(pad_y + (vis_y0 + 1) * ch);
+        float row1_top = (float)(pad_y + vis_y1 * ch);
+
+        /* Subtle inner tint wash on selected spans */
+        batch_rect(b, sx_start, top_y, gx1 - sx_start, (float)ch, accent, wash_a);
+        if (vis_y1 > vis_y0 + 1) {
+            batch_rect(b, gx0, row0_bot, gx1 - gx0, row1_top - row0_bot, accent, wash_a);
+        }
+        batch_rect(b, gx0, row1_top, sx_end - gx0, (float)ch, accent, wash_a);
+
+        /* Exact outset contour polygon */
+        if (top_vis) {
+            batch_rect(b, sx_start - 1.0f, top_y - 1.0f, (gx1 + 1.0f) - (sx_start - 1.0f), 1.0f, accent, border_a);
+        }
+        if (sx_start > gx0) {
+            batch_rect(b, sx_start - 1.0f, top_y - 1.0f, 1.0f, row0_bot - (top_y - 1.0f), accent, border_a);
+            batch_rect(b, gx0 - 1.0f, row0_bot - 1.0f, sx_start - (gx0 - 1.0f), 1.0f, accent, border_a);
+            batch_rect(b, gx0 - 1.0f, row0_bot - 1.0f, 1.0f, (bot_y + 1.0f) - (row0_bot - 1.0f), accent, border_a);
+        } else {
+            batch_rect(b, gx0 - 1.0f, top_y - 1.0f, 1.0f, (bot_y + 1.0f) - (top_y - 1.0f), accent, border_a);
+        }
+
+        if (bot_vis) {
+            batch_rect(b, gx0 - 1.0f, bot_y, (sx_end + 1.0f) - (gx0 - 1.0f), 1.0f, accent, border_a);
+        }
+        if (sx_end < gx1) {
+            batch_rect(b, gx1, top_y - 1.0f, 1.0f, (row1_top + 1.0f) - (top_y - 1.0f), accent, border_a);
+            batch_rect(b, sx_end, row1_top, (gx1 + 1.0f) - sx_end, 1.0f, accent, border_a);
+            batch_rect(b, sx_end, row1_top, 1.0f, (bot_y + 1.0f) - row1_top, accent, border_a);
+        } else {
+            batch_rect(b, gx1, top_y - 1.0f, 1.0f, (bot_y + 1.0f) - (top_y - 1.0f), accent, border_a);
+        }
+
+        if (top_vis) batch_corner_tl(b, sx_start - 1.0f, top_y - 1.0f, 6.0f, accent, corner_a);
+        if (bot_vis) batch_corner_br(b, sx_end + 1.0f, bot_y + 1.0f, 6.0f, accent, corner_a);
+
+        tab_anchor_x = sx_start - 1.0f;
+        tab_top_y    = top_y - 1.0f;
+        tab_bot_y    = bot_y + 1.0f;
+    }
+
+    /* ── Attached Solapa (Counter Tab) ── */
+    char tag[24] = "";
+    char sub[24] = "";
+    char cnt[24] = "";
+    snprintf(cnt, sizeof(cnt), "%d ch", sel->chars);
+    if (is_rect) {
+        snprintf(tag, sizeof(tag), "RECT ");
+        snprintf(sub, sizeof(sub), "%dx%d | ", sel->lines, sel->cols_span);
+    } else if (sel->lines > 1) {
+        snprintf(sub, sizeof(sub), "%dL | ", sel->lines);
+    } else if (sel->mode == SEL_WORD) {
+        snprintf(tag, sizeof(tag), "WORD ");
+        snprintf(sub, sizeof(sub), "| ");
+    } else if (sel->mode == SEL_LINE) {
+        snprintf(tag, sizeof(tag), "LINE ");
+        snprintf(sub, sizeof(sub), "| ");
+    }
+
+    int text_len = (int)strlen(tag) + (int)strlen(sub) + (int)strlen(cnt);
+    float tab_w = (float)(text_len * cw) + 18.0f;
+    float tab_h = (float)ch + 4.0f;
+
+    float tx = tab_anchor_x;
+    float ty = 0.0f;
+    int attach_side = 0; /* 1 = fused above top edge, -1 = fused below bottom edge, 0 = floating */
+
+    if (tab_top_y - tab_h >= 2.0f) {
+        ty = tab_top_y - tab_h;
+        attach_side = 1;
+    } else if (tab_bot_y + tab_h <= (float)fb_h - 2.0f) {
+        ty = tab_bot_y;
+        attach_side = -1;
+    } else {
+        tx = (float)fb_w - tab_w - 10.0f;
+        ty = 6.0f;
+        attach_side = 0;
+    }
+
+    if (tx + tab_w > (float)fb_w - 4.0f) tx = (float)fb_w - tab_w - 4.0f;
+    if (tx < 4.0f) tx = 4.0f;
+
+    float tab_a = sel->dragging ? 0.96f : 0.90f;
+    /* Drop shadow + dark slate body */
+    batch_rect(b, tx + 2.0f, ty + 2.0f, tab_w, tab_h, 0x000000u, 0.45f * tab_a);
+    batch_rect(b, tx, ty, tab_w, tab_h, CFG_COL_PANEL_BG, tab_a);
+
+    /* Crisp tab borders fused with the selection frame */
+    if (attach_side == 1) {
+        batch_rect(b, tx, ty, tab_w, 2.0f, accent, corner_a);
+        batch_rect(b, tx, ty, 1.0f, tab_h + 1.0f, accent, border_a);
+        batch_rect(b, tx + tab_w - 1.0f, ty, 1.0f, tab_h + 1.0f, accent, border_a);
+        batch_rect(b, tx, ty + tab_h, tab_w, 1.0f, accent, border_a);
+    } else if (attach_side == -1) {
+        batch_rect(b, tx, ty - 1.0f, tab_w, 1.0f, accent, border_a);
+        batch_rect(b, tx, ty + tab_h - 2.0f, tab_w, 2.0f, accent, corner_a);
+        batch_rect(b, tx, ty - 1.0f, 1.0f, tab_h + 1.0f, accent, border_a);
+        batch_rect(b, tx + tab_w - 1.0f, ty - 1.0f, 1.0f, tab_h + 1.0f, accent, border_a);
+    } else {
+        batch_border(b, tx, ty, tab_w, tab_h, accent, border_a);
+    }
+
+    /* Inner left accent indicator bar */
+    batch_rect(b, tx + 4.0f, ty + 4.0f, 2.0f, tab_h - 8.0f, accent, corner_a);
+
+    /* Formatted counter text */
+    float cx = tx + 10.0f;
+    float cy = ty + 2.0f;
+    if (tag[0]) cx = batch_text(b, atlas, cx, cy, tag, accent, 1.0f, true, -1, 0);
+    if (sub[0]) cx = batch_text(b, atlas, cx, cy, sub, CFG_COL_MUTED, 1.0f, false, -1, 0);
+    (void)batch_text(b, atlas, cx, cy, cnt, CFG_COL_FG_BOLD, 1.0f, true, -1, 0);
+}
+
+/* ============================================================================
+ * Build Complete Pass-3 Overlay Batch (Particles, Selection, Scrollbar, Search, Menu, Toast)
  * ============================================================================ */
 
 void hud_build_overlay(hud_batch_t *b, const catlas_t *atlas,
@@ -450,6 +674,7 @@ void hud_build_overlay(hud_batch_t *b, const catlas_t *atlas,
                        int rows, int view_offset, int sb_count, float scroll_vis,
                        float bell_alpha,
                        const fx_parts_t *parts,
+                       const vt_sel_info_t *sel,
                        const hud_menu_t *menu, const hud_search_t *search,
                        int search_cur, int search_tot,
                        const hud_toast_t *toast, uint64_t now_ms) {
@@ -478,6 +703,11 @@ void hud_build_overlay(hud_batch_t *b, const catlas_t *atlas,
             batch_rect(b, p->x - sz * 0.5f, p->y - sz * 0.5f, sz * 2.0f, sz * 2.0f, p->col, t * 0.28f);
             batch_rect(b, p->x, p->y, sz, sz, p->col, t * 0.95f);
         }
+    }
+
+    /* 0.5. Selection Frame + Live Counter Solapa (above text, below menus/search) */
+    if (sel && sel->active) {
+        hud_draw_selection(b, atlas, fb_w, fb_h, pad_x, pad_y, rows, sel);
     }
 
     /* 1. Minimal right-edge scrollbar & +N LINES pill */

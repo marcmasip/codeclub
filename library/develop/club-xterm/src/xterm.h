@@ -98,6 +98,9 @@ typedef struct {
     float     font_boost;
     fx_mode_t fx_mode;
     bool      particles;
+    bool      bg_pause_unfocused;
+    bool      cursor_blink;
+    uint32_t  bg_idle_ms;       /* Pause BG animation after N ms idle (0 = never) */
     bool      standalone;
     bool      title_locked;     /* true when --title / config title= was set explicitly */
     char      atlas_path[512];
@@ -175,6 +178,10 @@ typedef struct {
     uint8_t      gct[256 * 3];
     uint8_t     *canvas;
     uint8_t     *prev_canvas;
+    uint8_t     *stream_sub_buf;
+    size_t       stream_sub_cap;
+    uint8_t     *stream_idx_buf;
+    size_t       stream_idx_cap;
     size_t       stream_pos;
     int          stream_cur_frame;
     int          stream_disposal;
@@ -267,6 +274,7 @@ void pty_close(pty_t *p);
 #define ATTR_DEFAULT_BG   (1u << 14)
 
 /* Packed GPU cell flags (upper 16 bits of RGBA32UI.r) */
+#define GPU_GID_EMPTY         0xFFFFu
 #define GPU_FLAG_UNDERLINE    (1u << 0)
 #define GPU_FLAG_STRIKE       (1u << 1)
 #define GPU_FLAG_COLOR_GLYPH  (1u << 2)
@@ -316,6 +324,7 @@ void  vt_clear_scrollback(vt_t *vt);
 void  vt_scroll_view(vt_t *vt, int delta_lines);
 void  vt_scroll_reset(vt_t *vt);
 bool  vt_is_dirty(const vt_t *vt);
+bool  vt_dirty_rows(const vt_t *vt, int *out_y0, int *out_y1);
 void  vt_clear_dirty(vt_t *vt);
 bool  vt_is_sync_updating(const vt_t *vt, uint64_t now_ms);
 bool  vt_has_active_anim(const vt_t *vt, uint64_t now_ms);
@@ -336,11 +345,26 @@ bool  vt_cursor_visible(const vt_t *vt);
 int   vt_cols(const vt_t *vt);
 int   vt_rows(const vt_t *vt);
 
+typedef struct {
+    bool          active;
+    bool          dragging;
+    vt_sel_mode_t mode;
+    int           x0, x1;       /* normalized column bounds [0..term_cols-1] */
+    int           sy0, sy1;     /* screen-relative row bounds (may extend outside 0..rows-1) */
+    int           lines;        /* total selected line count */
+    int           chars;        /* exact UTF-8 character count matching clipboard copy */
+    int           cols_span;    /* column width in SEL_RECT mode (x1 - x0 + 1) */
+    int           term_cols;
+    int           term_rows;
+} vt_sel_info_t;
+
 void  vt_sel_start(vt_t *vt, int col, int screen_y, vt_sel_mode_t mode);
 void  vt_sel_update(vt_t *vt, int col, int screen_y);
+void  vt_sel_set_mode(vt_t *vt, vt_sel_mode_t mode);
 void  vt_sel_clear(vt_t *vt);
 void  vt_sel_select_all(vt_t *vt);
 bool  vt_sel_active(const vt_t *vt);
+bool  vt_sel_info(vt_t *vt, bool dragging, vt_sel_info_t *out);
 char *vt_sel_extract_utf8(const vt_t *vt, size_t *out_len);
 bool  vt_extract_token_at(const vt_t *vt, int col, int screen_y,
                           char *out_buf, size_t out_sz, bool *out_is_url);
@@ -351,8 +375,8 @@ bool  vt_search_step(vt_t *vt, int delta);
 void  vt_search_stats(const vt_t *vt, int *out_cur_idx, int *out_total);
 bool  vt_dump_scrollback(const vt_t *vt, const char *path);
 
-void  vt_pack_gpu_cells(const vt_t *vt, const catlas_t *atlas, uint32_t *out_rgba32ui,
-                        bool show_cursor, uint64_t now_ms, fx_mode_t fx_mode);
+void  vt_pack_gpu_cells_rows(const vt_t *vt, const catlas_t *atlas, uint32_t *out_rgba32ui,
+                             int y0, int y1, uint64_t now_ms, fx_mode_t fx_mode);
 
 /* ============================================================================
  * GPU HUD Draw Batcher + Context Menu + Search Bar + Toasts (hud.c)
@@ -442,6 +466,7 @@ void hud_build_overlay(hud_batch_t *b, const catlas_t *atlas,
                        int rows, int view_offset, int sb_count, float scroll_vis,
                        float bell_alpha,
                        const fx_parts_t *parts,
+                       const vt_sel_info_t *sel,
                        const hud_menu_t *menu, const hud_search_t *search,
                        int search_cur, int search_tot,
                        const hud_toast_t *toast, uint64_t now_ms);
@@ -467,9 +492,10 @@ typedef struct {
 } gpu_bg_locs_t;
 
 typedef struct {
-    int u_cells, u_atlas, u_res, u_pad, u_grid, u_cell;
-    int u_atlas_cols, u_atlas_rgba, u_fx_mode, u_cursor_style;
-    int u_font_gamma, u_font_boost, u_time, u_accent;
+    int u_cells, u_atlas, u_res, u_pad, u_grid, u_cell, u_inv_cell;
+    int u_atlas_cols, u_inv_atlas_cols, u_atlas_rgba, u_fx_mode, u_cursor_style;
+    int u_cursor_cell, u_cursor_bg, u_cursor_fg;
+    int u_font_gamma, u_inv_gamma, u_font_boost, u_time, u_accent;
 } gpu_grid_locs_t;
 
 typedef struct {
@@ -493,15 +519,26 @@ typedef struct {
 } gpu_shared_t;
 
 typedef struct {
-    unsigned int tex_cells;
-    int          tex_cols;
-    int          tex_rows;
-    int          last_atlas_idx;
-    fx_mode_t    last_fx_mode;
-    bool         last_show_cur;
-    bool         had_cell_fx;
-    uint32_t    *cell_staging;
-    size_t       staging_cap;
+    unsigned int      tex_cells;
+    int               tex_cols;
+    int               tex_rows;
+    int               last_atlas_idx;
+    fx_mode_t         last_fx_mode;
+    bool              had_cell_fx;
+    uint32_t         *cell_staging;
+    size_t            staging_cap;
+
+    /* Cached low-res FBO for smooth procedural shaders (nebula/aurora) */
+    unsigned int      bg_fbo;
+    unsigned int      bg_tex;
+    int               bg_fbo_w;
+    int               bg_fbo_h;
+    const bg_asset_t *bg_cache_asset;
+    uint64_t          bg_cache_ms;
+    float             bg_cache_dim;
+    float             bg_cache_opacity;
+    float             bg_cache_px;
+    float             bg_cache_py;
 } gpu_win_t;
 
 bool gpu_shared_init(gpu_shared_t *g, const char *initial_atlas_path);
@@ -535,9 +572,11 @@ typedef struct {
     bool                cursor_blink_on;
     bg_asset_t         *bg_asset;
     uint64_t            elapsed_ms;
-    const fx_parts_t   *parts;
-    const hud_menu_t   *menu;
-    const hud_search_t *search;
+    uint64_t            bg_time_ms;
+    const fx_parts_t    *parts;
+    const vt_sel_info_t *sel;
+    const hud_menu_t    *menu;
+    const hud_search_t  *search;
     int                 search_cur;
     int                 search_tot;
     const hud_toast_t  *toast;

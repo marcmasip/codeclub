@@ -40,13 +40,19 @@ struct win_state {
     bool         focused;
     bool         mapped;
     bool         obscured;
+    bool         hidden;
+    bool         pointer_motion_on;
+    bool         last_cursor_blink_on;
     bool         need_redraw;
     bool         cwd_dirty;
     uint64_t     last_input_ms;
+    uint64_t     last_activity_ms;
     uint64_t     last_scroll_ms;
     uint64_t     bell_until_ms;
     uint64_t     last_draw_ms;
     uint64_t     next_bg_ms;
+    uint64_t     bg_anim_ms;
+    uint64_t     bg_last_tick_ms;
     int          last_gif_frame;
 
     /* Smooth mouse + scroll parallax state */
@@ -54,10 +60,14 @@ struct win_state {
     float        cur_px, cur_py;
 
     /* Mouse selection & click timing */
-    bool         selecting;
-    uint64_t     last_click_ms;
-    int          last_click_col, last_click_row;
-    int          click_count;
+    bool          selecting;
+    bool          sel_moved;
+    int           sel_down_px, sel_down_py;
+    int           sel_anchor_col, sel_anchor_row;
+    vt_sel_mode_t sel_anchor_mode;
+    uint64_t      last_click_ms;
+    int           last_click_col, last_click_row;
+    int           click_count;
 
     /* INCR clipboard paste accumulator */
     bool         incr_active;
@@ -88,6 +98,8 @@ struct app_state {
     Atom          atom_net_wm_name;
     Atom          atom_net_wm_icon_name;
     Atom          atom_net_wm_icon;
+    Atom          atom_net_wm_state;
+    Atom          atom_net_wm_state_hidden;
     Atom          atom_utf8_string;
     Atom          atom_clipboard;
     Atom          atom_primary;
@@ -124,6 +136,30 @@ uint64_t club_now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000u);
+}
+
+static const long WIN_BASE_EVENT_MASK =
+    ExposureMask | StructureNotifyMask | VisibilityChangeMask |
+    KeyPressMask | FocusChangeMask | ButtonPressMask |
+    ButtonReleaseMask | ButtonMotionMask | PropertyChangeMask;
+
+static void win_sync_pointer_mask(app_state_t *app, win_state_t *w) {
+    if (!app || !w || !w->xwin) return;
+    bool want = (w->opts.parallax > 0.0f) || w->menu.open ||
+                (w->vt && vt_mouse_mode(w->vt) >= 1003);
+    if (want == w->pointer_motion_on) return;
+    w->pointer_motion_on = want;
+    XSelectInput(app->dpy, w->xwin, WIN_BASE_EVENT_MASK | (want ? PointerMotionMask : 0));
+}
+
+static void win_note_activity(win_state_t *w, uint64_t now) {
+    if (!w) return;
+    if (w->opts.bg_idle_ms > 0u && now >= w->last_activity_ms &&
+        (now - w->last_activity_ms) >= (uint64_t)w->opts.bg_idle_ms) {
+        /* Waking from idle pause: reset tick anchor so animation resumes without a jump */
+        w->bg_last_tick_ms = now;
+    }
+    w->last_activity_ms = now;
 }
 
 static void ensure_egl_current(app_state_t *app, EGLSurface surf) {
@@ -269,6 +305,7 @@ static void on_vt_cwd(void *ud, const char *cwd) {
     win_state_t *w = (win_state_t *)ud;
     if (!cwd || !cwd[0]) return;
     snprintf(w->cur_cwd, sizeof(w->cur_cwd), "%s", cwd);
+    w->cwd_dirty = false;
     if (!w->opts.title_locked) {
         uint64_t now = club_now_ms();
         if (w->last_osc_title_ms == 0 || now - w->last_osc_title_ms > 500u) {
@@ -281,8 +318,11 @@ static void on_vt_cwd(void *ud, const char *cwd) {
 
 static void sync_child_cwd(app_state_t *app, win_state_t *w, uint64_t now, bool force) {
     if (!w || w->pty.child_pid <= 0) return;
-    if (!force && !w->cwd_dirty) return;
-    if (!force && now - w->last_cwd_poll_ms < 350u) return;
+    if (!force && (w->opts.title_locked || !w->cwd_dirty)) {
+        if (!force && w->opts.title_locked) w->cwd_dirty = false;
+        return;
+    }
+    if (!force && now - w->last_cwd_poll_ms < 750u) return;
     w->last_cwd_poll_ms = now;
     w->cwd_dirty = false;
 
@@ -523,6 +563,36 @@ static void handle_selection_notify(app_state_t *app, win_state_t *w, XSelection
 }
 
 static void handle_property_notify(app_state_t *app, win_state_t *w, XPropertyEvent *ev) {
+    if (ev->atom == app->atom_net_wm_state) {
+        Atom actual_type = None;
+        int actual_fmt = 0;
+        unsigned long nitems = 0, bytes_after = 0;
+        unsigned char *data = NULL;
+        bool is_hidden = false;
+        if (XGetWindowProperty(app->dpy, w->xwin, app->atom_net_wm_state, 0, 64, False,
+                               XA_ATOM, &actual_type, &actual_fmt,
+                               &nitems, &bytes_after, &data) == Success && data) {
+            if (actual_type == XA_ATOM && actual_fmt == 32) {
+                const Atom *atoms = (const Atom *)(const void *)data;
+                for (unsigned long i = 0; i < nitems; i++) {
+                    if (atoms[i] == app->atom_net_wm_state_hidden) {
+                        is_hidden = true;
+                        break;
+                    }
+                }
+            }
+            XFree(data);
+        }
+        if (w->hidden && !is_hidden) {
+            uint64_t now = club_now_ms();
+            w->need_redraw     = true;
+            w->next_bg_ms      = 0;
+            w->bg_last_tick_ms = now;
+        }
+        w->hidden = is_hidden;
+        return;
+    }
+
     if (!w->incr_active || ev->atom != app->atom_sel_prop || ev->state != PropertyNewValue) return;
     Atom actual_type = None;
     int actual_fmt = 0;
@@ -585,13 +655,16 @@ static void execute_action(app_state_t *app, win_state_t *w, menu_action_t act) 
 
         case ACT_COPY: {
             size_t len = 0;
+            vt_sel_info_t si;
+            bool has_si = vt_sel_info(w->vt, false, &si);
             char *txt = vt_sel_extract_utf8(w->vt, &len);
             if (txt && len > 0) {
                 set_selection_owner(app, w, app->atom_clipboard, txt, len);
                 if (CFG_SELECT_TO_PRIMARY) {
                     set_selection_owner(app, w, app->atom_primary, txt, len);
                 }
-                snprintf(msg, sizeof(msg), "Copied %zu chars", len);
+                int nch = has_si ? si.chars : (int)len;
+                snprintf(msg, sizeof(msg), "Copied %d chars", nch);
                 hud_toast_push(&w->toast, msg, CFG_COL_OK, now);
             }
             free(txt);
@@ -626,6 +699,7 @@ static void execute_action(app_state_t *app, win_state_t *w, menu_action_t act) 
             break;
 
         case ACT_NEW_WINDOW: {
+            sync_child_cwd(app, w, now, true);
             win_opts_t nopt = w->opts;
             nopt.exec_argc = 0;
             if (w->cur_cwd[0]) snprintf(nopt.cwd, sizeof(nopt.cwd), "%s", w->cur_cwd);
@@ -640,6 +714,8 @@ static void execute_action(app_state_t *app, win_state_t *w, menu_action_t act) 
             bg_cache_release(&app->gpu.bg_cache, w->bg_asset);
             w->bg_asset = bg_cache_acquire(&app->gpu.bg_cache, w->opts.bg_spec);
             w->next_bg_ms = 0;
+            w->bg_anim_ms = 0;
+            w->bg_last_tick_ms = now;
             w->last_gif_frame = -1;
             snprintf(msg, sizeof(msg), "BG: %s", next);
             hud_toast_push(&w->toast, msg, CFG_COL_ACCENT, now);
@@ -683,6 +759,7 @@ static void execute_action(app_state_t *app, win_state_t *w, menu_action_t act) 
 
         case ACT_RESET:
             vt_reset(w->vt);
+            win_sync_pointer_mask(app, w);
             hud_toast_push(&w->toast, "Terminal reset", CFG_COL_GOLD, now);
             break;
 
@@ -701,6 +778,7 @@ static void execute_action(app_state_t *app, win_state_t *w, menu_action_t act) 
         default:
             break;
     }
+    win_note_activity(w, now);
     w->need_redraw = true;
 }
 
@@ -774,6 +852,8 @@ app_state_t *x11_app_create(const char *atlas_path, int ipc_listen_fd) {
     app->atom_net_wm_name      = XInternAtom(app->dpy, "_NET_WM_NAME", False);
     app->atom_net_wm_icon_name = XInternAtom(app->dpy, "_NET_WM_ICON_NAME", False);
     app->atom_net_wm_icon      = XInternAtom(app->dpy, "_NET_WM_ICON", False);
+    app->atom_net_wm_state     = XInternAtom(app->dpy, "_NET_WM_STATE", False);
+    app->atom_net_wm_state_hidden = XInternAtom(app->dpy, "_NET_WM_STATE_HIDDEN", False);
     app->atom_utf8_string = XInternAtom(app->dpy, "UTF8_STRING", False);
     app->atom_clipboard   = XInternAtom(app->dpy, "CLIPBOARD", False);
     app->atom_primary     = XA_PRIMARY;
@@ -893,9 +973,8 @@ win_state_t *x11_win_open(app_state_t *app, const win_opts_t *opts) {
     swa.colormap         = app->colormap;
     swa.border_pixel     = 0;
     swa.background_pixel = 0;
-    swa.event_mask       = ExposureMask | StructureNotifyMask | VisibilityChangeMask |
-                           KeyPressMask | FocusChangeMask | ButtonPressMask |
-                           ButtonReleaseMask | PointerMotionMask | PropertyChangeMask;
+    w->pointer_motion_on = (w->opts.parallax > 0.0f);
+    swa.event_mask       = WIN_BASE_EVENT_MASK | (w->pointer_motion_on ? PointerMotionMask : 0);
 
     w->xwin = XCreateWindow(app->dpy, RootWindow(app->dpy, app->screen),
                             0, 0, (unsigned int)w->fb_w, (unsigned int)w->fb_h,
@@ -989,13 +1068,18 @@ win_state_t *x11_win_open(app_state_t *app, const win_opts_t *opts) {
     XMapWindow(app->dpy, w->xwin);
     XFlush(app->dpy);
 
-    w->mapped         = true;
-    w->obscured       = false;
-    w->focused        = true;
-    w->need_redraw    = true;
-    w->cwd_dirty      = true;
-    w->last_gif_frame = -1;
-    w->last_input_ms  = club_now_ms();
+    uint64_t init_now = club_now_ms();
+    w->mapped               = true;
+    w->obscured             = false;
+    w->hidden               = false;
+    w->focused              = true;
+    w->last_cursor_blink_on = true;
+    w->need_redraw          = true;
+    w->cwd_dirty            = !w->opts.title_locked;
+    w->last_gif_frame       = -1;
+    w->last_input_ms        = init_now;
+    w->last_activity_ms     = init_now;
+    w->bg_last_tick_ms      = init_now;
     app->wins[app->win_count++] = w;
     return w;
 }
@@ -1081,6 +1165,9 @@ static void handle_keypress(app_state_t *app, win_state_t *w, XKeyEvent *ev) {
         return;
     }
 
+    uint64_t k_now = club_now_ms();
+    win_note_activity(w, k_now);
+
     /* 1. If HUD Context Menu is open, route keys to menu (including auto-shortcuts!) */
     if (w->menu.open) {
         uint32_t asc = (len == 1 && (unsigned char)buf[0] < 128) ? (uint32_t)(unsigned char)buf[0] : 0;
@@ -1089,7 +1176,10 @@ static void handle_keypress(app_state_t *app, win_state_t *w, XKeyEvent *ev) {
                                          ks == XK_Down || ks == XK_j,
                                          ks == XK_Return || ks == XK_KP_Enter,
                                          ks == XK_Escape);
-        if (!w->menu.open) XDefineCursor(app->dpy, w->xwin, app->cur_ibeam);
+        if (!w->menu.open) {
+            XDefineCursor(app->dpy, w->xwin, app->cur_ibeam);
+            win_sync_pointer_mask(app, w);
+        }
         w->need_redraw = true;
         if (act != ACT_NONE) execute_action(app, w, act);
         return;
@@ -1171,7 +1261,7 @@ static void handle_keypress(app_state_t *app, win_state_t *w, XKeyEvent *ev) {
     /* Clear selection & snap scrollback to bottom on typing */
     vt_sel_clear(w->vt);
     vt_scroll_reset(w->vt);
-    w->last_input_ms = club_now_ms();
+    w->last_input_ms = k_now;
 
     /* Spawn GPU typing particles right at cursor position if enabled */
     if (w->opts.particles && !vt_is_alt_screen(w->vt)) {
@@ -1348,6 +1438,7 @@ static void handle_x11_events(app_state_t *app) {
                     w->fb_h = nh;
                     hud_menu_close(&w->menu);
                     XDefineCursor(app->dpy, w->xwin, app->cur_ibeam);
+                    win_sync_pointer_mask(app, w);
                     const catlas_t *a = win_atlas(app, w);
                     int cw = a->hdr.cell_w;
                     int ch = a->hdr.cell_h;
@@ -1364,12 +1455,17 @@ static void handle_x11_events(app_state_t *app) {
                 break;
             }
 
-            case MapNotify:
-                w->mapped      = true;
-                w->obscured    = false;
-                w->need_redraw = true;
-                w->next_bg_ms  = 0;
+            case MapNotify: {
+                uint64_t now = club_now_ms();
+                w->mapped          = true;
+                w->obscured        = false;
+                w->hidden          = false;
+                w->need_redraw     = true;
+                w->next_bg_ms      = 0;
+                w->bg_last_tick_ms = now;
+                win_note_activity(w, now);
                 break;
+            }
 
             case UnmapNotify:
                 w->mapped = false;
@@ -1378,8 +1474,9 @@ static void handle_x11_events(app_state_t *app) {
             case VisibilityNotify: {
                 bool obs = (ev.xvisibility.state == VisibilityFullyObscured);
                 if (w->obscured && !obs) {
-                    w->need_redraw = true;
-                    w->next_bg_ms  = 0;
+                    w->need_redraw     = true;
+                    w->next_bg_ms      = 0;
+                    w->bg_last_tick_ms = club_now_ms();
                 }
                 w->obscured = obs;
                 break;
@@ -1391,17 +1488,23 @@ static void handle_x11_events(app_state_t *app) {
                 w->need_redraw = true;
                 break;
 
-            case FocusIn:
-                w->focused     = true;
-                w->need_redraw = true;
-                w->next_bg_ms  = 0;
+            case FocusIn: {
+                uint64_t now = club_now_ms();
+                w->focused         = true;
+                w->need_redraw     = true;
+                w->next_bg_ms      = 0;
+                w->bg_last_tick_ms = now;
+                win_note_activity(w, now);
                 if (w->xic) XSetICFocus(w->xic);
                 break;
+            }
 
             case FocusOut:
-                w->focused = false;
+                w->focused   = false;
+                w->selecting = false;
                 hud_menu_close(&w->menu);
                 XDefineCursor(app->dpy, w->xwin, app->cur_ibeam);
+                win_sync_pointer_mask(app, w);
                 w->need_redraw = true;
                 if (w->xic) XUnsetICFocus(w->xic);
                 break;
@@ -1411,6 +1514,12 @@ static void handle_x11_events(app_state_t *app) {
                 break;
 
             case MotionNotify: {
+                if (vt_mouse_mode(w->vt) < 1002) {
+                    XEvent next;
+                    while (XCheckTypedWindowEvent(app->dpy, w->xwin, MotionNotify, &next)) {
+                        ev = next;
+                    }
+                }
                 int mx = ev.xmotion.x, my = ev.xmotion.y;
                 if (w->opts.parallax > 0.0f && w->fb_w > 0 && w->fb_h > 0) {
                     w->target_px = (((float)mx / (float)w->fb_w) * 2.0f - 1.0f) * w->opts.parallax;
@@ -1428,8 +1537,26 @@ static void handle_x11_events(app_state_t *app) {
                 px_to_cell(app, w, mx, my, &col, &row);
 
                 if (w->selecting) {
-                    vt_sel_update(w->vt, col, row);
-                    w->need_redraw = true;
+                    bool alt = (ev.xmotion.state & Mod1Mask) != 0;
+                    if (!w->sel_moved) {
+                        int dx = mx - w->sel_down_px;
+                        int dy = my - w->sel_down_py;
+                        if (dx < 0) dx = -dx;
+                        if (dy < 0) dy = -dy;
+                        if (dx >= 3 || dy >= 3 || col != w->sel_anchor_col || row != w->sel_anchor_row) {
+                            w->sel_moved = true;
+                            vt_sel_mode_t mode = alt ? SEL_RECT : w->sel_anchor_mode;
+                            vt_sel_start(w->vt, w->sel_anchor_col, w->sel_anchor_row, mode);
+                            vt_sel_update(w->vt, col, row);
+                            w->need_redraw = true;
+                        }
+                    } else {
+                        if (w->click_count == 1) {
+                            vt_sel_set_mode(w->vt, alt ? SEL_RECT : SEL_CHAR);
+                        }
+                        vt_sel_update(w->vt, col, row);
+                        if (vt_is_dirty(w->vt)) w->need_redraw = true;
+                    }
                 } else if (vt_mouse_mode(w->vt) >= 1002 && !(ev.xmotion.state & ShiftMask)) {
                     int mm = vt_mouse_mode(w->vt);
                     bool b1 = (ev.xmotion.state & Button1Mask) != 0;
@@ -1444,6 +1571,8 @@ static void handle_x11_events(app_state_t *app) {
             }
 
             case ButtonPress: {
+                uint64_t b_now = club_now_ms();
+                win_note_activity(w, b_now);
                 unsigned int btn = ev.xbutton.button;
                 int mx = ev.xbutton.x, my = ev.xbutton.y;
                 bool shift = (ev.xbutton.state & ShiftMask) != 0;
@@ -1457,11 +1586,13 @@ static void handle_x11_events(app_state_t *app) {
                             menu_action_t act = w->menu.items[hit].action;
                             hud_menu_close(&w->menu);
                             XDefineCursor(app->dpy, w->xwin, app->cur_ibeam);
+                            win_sync_pointer_mask(app, w);
                             execute_action(app, w, act);
                         }
                     } else {
                         hud_menu_close(&w->menu);
                         XDefineCursor(app->dpy, w->xwin, app->cur_ibeam);
+                        win_sync_pointer_mask(app, w);
                         w->need_redraw = true;
                         if (btn == 3) goto open_ctx_menu;
                     }
@@ -1513,28 +1644,40 @@ static void handle_x11_events(app_state_t *app) {
                                   vt_sel_active(w->vt), vt_view_offset(w->vt) > 0,
                                   token, is_url);
                     XDefineCursor(app->dpy, w->xwin, app->cur_arrow);
+                    win_sync_pointer_mask(app, w);
                     w->need_redraw = true;
                     break;
                 }}
 
                 /* 4. Left-click -> Char / Word / Line / Rect Selection */
                 if (btn == 1) {
-                    uint64_t now = club_now_ms();
+                    uint64_t now = b_now;
                     if (now - w->last_click_ms < 360u && col == w->last_click_col && row == w->last_click_row) {
                         w->click_count = (w->click_count % 3) + 1;
                     } else {
                         w->click_count = 1;
                     }
-                    w->last_click_ms  = now;
-                    w->last_click_col = col;
-                    w->last_click_row = row;
+                    w->last_click_ms   = now;
+                    w->last_click_col  = col;
+                    w->last_click_row  = row;
+                    w->sel_down_px     = mx;
+                    w->sel_down_py     = my;
+                    w->sel_anchor_col  = col;
+                    w->sel_anchor_row  = row;
 
                     vt_sel_mode_t mode = SEL_CHAR;
-                    if (alt)                   mode = SEL_RECT;
+                    if (alt)                      mode = SEL_RECT;
                     else if (w->click_count == 2) mode = SEL_WORD;
                     else if (w->click_count == 3) mode = SEL_LINE;
+                    w->sel_anchor_mode = mode;
 
-                    vt_sel_start(w->vt, col, row, mode);
+                    if (w->click_count > 1) {
+                        vt_sel_start(w->vt, col, row, mode);
+                        w->sel_moved = true;
+                    } else {
+                        vt_sel_clear(w->vt);
+                        w->sel_moved = false;
+                    }
                     w->selecting   = true;
                     w->need_redraw = true;
                     break;
@@ -1565,8 +1708,9 @@ static void handle_x11_events(app_state_t *app) {
                 unsigned int btn = ev.xbutton.button;
                 bool shift = (ev.xbutton.state & ShiftMask) != 0;
                 if (btn == 1 && w->selecting) {
-                    w->selecting = false;
-                    if (CFG_SELECT_TO_PRIMARY && vt_sel_active(w->vt)) {
+                    w->selecting   = false;
+                    w->need_redraw = true;
+                    if (w->sel_moved && CFG_SELECT_TO_PRIMARY && vt_sel_active(w->vt)) {
                         size_t len = 0;
                         char *txt = vt_sel_extract_utf8(w->vt, &len);
                         if (txt && len > 0) {
@@ -1601,25 +1745,59 @@ static short find_fd_revents(const struct pollfd *fds, int nfds, int fd) {
     return 0;
 }
 
+static bool win_bg_anim_active(const win_state_t *w, uint64_t now) {
+    if (!w || !w->bg_asset) return false;
+    if ((w->bg_asset->kind == BG_KIND_GIF || w->bg_asset->kind == BG_KIND_GIF_STREAM) &&
+        w->bg_asset->frame_count <= 1) {
+        return false;
+    }
+    if (!w->focused && w->opts.bg_pause_unfocused) return false;
+    if (w->opts.bg_idle_ms > 0u && now >= w->last_activity_ms &&
+        (now - w->last_activity_ms) >= (uint64_t)w->opts.bg_idle_ms) {
+        return false;
+    }
+    return true;
+}
+
+static bool win_bg_coalesces_cursor(const win_state_t *w, uint64_t now) {
+    return win_bg_anim_active(w, now) && w->bg_asset->kind == BG_KIND_SHADER && w->focused;
+}
+
+static bool win_cursor_blink_active(const win_state_t *w, uint64_t now) {
+    if (!w || !w->focused || !w->opts.cursor_blink) return false;
+    if (!vt_cursor_visible(w->vt) || !vt_cursor_blink(w->vt) || vt_view_offset(w->vt) > 0) return false;
+    if (CFG_CURSOR_BLINK_IDLE_MS > 0u && now >= w->last_activity_ms &&
+        (now - w->last_activity_ms) >= (uint64_t)CFG_CURSOR_BLINK_IDLE_MS) {
+        return false;
+    }
+    return true;
+}
+
+static bool win_cursor_want_on(const win_state_t *w, uint64_t now, uint64_t start_ms) {
+    if (!w || !w->focused) return true;
+    if (!win_cursor_blink_active(w, now)) return true;
+    if (now >= w->last_input_ms && (now - w->last_input_ms) < 600u) return true;
+    uint64_t phase = (now - start_ms) / (uint64_t)CFG_CURSOR_BLINK_MS;
+    return (phase & 1u) == 0u;
+}
+
 int x11_app_run(app_state_t *app) {
     if (!app) return 1;
     int x11_fd = ConnectionNumber(app->dpy);
     uint8_t io_buf[16384];
-    uint64_t last_blink_phase = 0;
 
     while (app->win_count > 0) {
         uint64_t now = club_now_ms();
-        uint64_t cur_blink_phase = (now - app->start_ms) / CFG_CURSOR_BLINK_MS;
 
         /* Compute exact sleep duration until the next needed visual or timer tick (-1 = sleep forever!) */
         int timeout_ms = -1;
         for (int i = 0; i < app->win_count; i++) {
             win_state_t *w = app->wins[i];
-            if (w->cwd_dirty) {
-                uint64_t due = w->last_cwd_poll_ms + 350u;
+            if (w->cwd_dirty && !w->opts.title_locked) {
+                uint64_t due = w->last_cwd_poll_ms + 750u;
                 min_timeout_ms(&timeout_ms, (due > now) ? (int)(due - now) : 0);
             }
-            if (!w->mapped || w->obscured) continue;
+            if (!w->mapped || w->obscured || w->hidden) continue;
 
             if (vt_is_sync_updating(w->vt, now)) {
                 min_timeout_ms(&timeout_ms, 16);
@@ -1628,11 +1806,28 @@ int x11_app_run(app_state_t *app) {
 
             bool moving = (fabsf(w->target_px - w->cur_px) > 0.002f ||
                            fabsf(w->target_py - w->cur_py) > 0.002f);
+            int sb_cnt = vt_scrollback_count(w->vt);
+            int voff   = vt_view_offset(w->vt);
+            bool scroll_fade = (w->last_scroll_ms > 0 && sb_cnt > 0 && voff == 0);
+            bool scroll_expired = scroll_fade && (now >= w->last_scroll_ms + 1200u);
+            bool toast_expired  = (w->toast.msg[0] != '\0' && now >= w->toast.until_ms);
+            bool toast_fading   = (w->toast.msg[0] != '\0' && !toast_expired &&
+                                   (w->toast.until_ms - now) <= 400u);
+            bool bell_expired   = (w->bell_until_ms > 0 && now >= w->bell_until_ms);
+            bool bell_active    = (w->bell_until_ms > 0 && !bell_expired);
+
+            if (scroll_expired || toast_expired || bell_expired) {
+                min_timeout_ms(&timeout_ms, 0);
+            } else if (w->toast.msg[0] != '\0' && !toast_fading) {
+                /* Static toast: sleep cleanly until fade-out starts */
+                uint64_t fade_start = w->toast.until_ms - 400u;
+                if (fade_start > now) min_timeout_ms(&timeout_ms, (int)(fade_start - now));
+            }
+
             bool fast_anim = w->parts.any_active || moving ||
                              (w->opts.fx_mode != FX_OFF && vt_has_active_anim(w->vt, now)) ||
-                             (w->last_scroll_ms > 0 && now >= w->last_scroll_ms && now - w->last_scroll_ms < 1200u) ||
-                             (w->toast.msg[0] != '\0') ||
-                             (w->bell_until_ms > 0);
+                             (scroll_fade && !scroll_expired) ||
+                             toast_fading || bell_active;
 
             if (w->need_redraw) {
                 uint64_t cap = w->selecting ? 16u : 4u;
@@ -1649,20 +1844,42 @@ int x11_app_run(app_state_t *app) {
                 min_timeout_ms(&timeout_ms, (w->last_draw_ms == 0 || now >= due) ? 0 : (int)(due - now));
             }
 
-            if (w->focused && vt_cursor_visible(w->vt) && vt_cursor_blink(w->vt)) {
-                uint64_t next_blink = app->start_ms + (cur_blink_phase + 1u) * (uint64_t)CFG_CURSOR_BLINK_MS;
-                int rem = (next_blink > now) ? (int)(next_blink - now) : 1;
-                min_timeout_ms(&timeout_ms, rem);
+            bool want_cur = win_cursor_want_on(w, now, app->start_ms);
+            if (!win_bg_coalesces_cursor(w, now)) {
+                if (want_cur != w->last_cursor_blink_on) {
+                    min_timeout_ms(&timeout_ms, 0);
+                } else if (win_cursor_blink_active(w, now)) {
+                    uint64_t cur_phase  = (now - app->start_ms) / (uint64_t)CFG_CURSOR_BLINK_MS;
+                    uint64_t next_event = app->start_ms + (cur_phase + 1u) * (uint64_t)CFG_CURSOR_BLINK_MS;
+                    if (now >= w->last_input_ms && (now - w->last_input_ms) < 600u) {
+                        uint64_t hold_end = w->last_input_ms + 600u;
+                        if (hold_end < next_event) next_event = hold_end;
+                    }
+                    if (CFG_CURSOR_BLINK_IDLE_MS > 0u) {
+                        uint64_t idle_end = w->last_activity_ms + (uint64_t)CFG_CURSOR_BLINK_IDLE_MS;
+                        if (idle_end < next_event) next_event = idle_end;
+                    }
+                    int rem = (next_event > now) ? (int)(next_event - now) : 1;
+                    min_timeout_ms(&timeout_ms, rem);
+                }
             }
 
-            if (w->bg_asset) {
+            if (win_bg_anim_active(w, now)) {
                 if (w->bg_asset->kind == BG_KIND_SHADER) {
                     int rem = (w->next_bg_ms > now) ? (int)(w->next_bg_ms - now) : 0;
                     min_timeout_ms(&timeout_ms, rem);
-                } else if ((w->bg_asset->kind == BG_KIND_GIF || w->bg_asset->kind == BG_KIND_GIF_STREAM) &&
-                           w->bg_asset->frame_count > 1) {
-                    uint32_t rem = bg_asset_ms_until_next(w->bg_asset, now, now - app->start_ms);
+                } else if (w->bg_asset->kind == BG_KIND_GIF) {
+                    uint64_t anim_now = w->bg_anim_ms +
+                                        (now > w->bg_last_tick_ms ? (now - w->bg_last_tick_ms) : 0u);
+                    uint32_t rem = bg_asset_ms_until_next(w->bg_asset, now, anim_now);
                     min_timeout_ms(&timeout_ms, (int)rem);
+                } else if (w->bg_asset->kind == BG_KIND_GIF_STREAM) {
+                    if (w->last_gif_frame != w->bg_asset->stream_cur_frame) {
+                        min_timeout_ms(&timeout_ms, 0);
+                    } else {
+                        uint32_t rem = bg_asset_ms_until_next(w->bg_asset, now, 0);
+                        min_timeout_ms(&timeout_ms, (int)rem);
+                    }
                 }
             }
         }
@@ -1700,18 +1917,24 @@ int x11_app_run(app_state_t *app) {
             win_state_t *w = app->wins[i];
             short rev = find_fd_revents(fds, nfds, w->pty.master_fd);
             bool dead = false;
+            bool got_pty = false;
             if (rev & (POLLIN | POLLHUP | POLLERR)) {
                 for (int r = 0; r < 32; r++) {
                     int n = pty_read(&w->pty, io_buf, sizeof(io_buf));
                     if (n > 0) {
                         vt_feed(w->vt, io_buf, (size_t)n, now);
-                        w->cwd_dirty = true;
+                        got_pty = true;
+                        if (!w->opts.title_locked) w->cwd_dirty = true;
                     } else if (n < 0) {
                         dead = true;
                         break;
                     } else {
                         break;
                     }
+                }
+                if (got_pty) {
+                    win_note_activity(w, now);
+                    win_sync_pointer_mask(app, w);
                 }
                 if (!dead && ((rev & (POLLHUP | POLLERR)) || !pty_child_alive(&w->pty))) {
                     dead = true;
@@ -1724,35 +1947,52 @@ int x11_app_run(app_state_t *app) {
             }
         }
 
-        uint64_t blink_phase = (now - app->start_ms) / CFG_CURSOR_BLINK_MS;
-        bool blink_tick = (blink_phase != last_blink_phase);
-        if (blink_tick) last_blink_phase = blink_phase;
-
         for (int i = 0; i < app->win_count; i++) {
             win_state_t *w = app->wins[i];
-            if (!w->mapped || w->obscured) continue;
+            if (!w->mapped || w->obscured || w->hidden) continue;
             if (vt_is_sync_updating(w->vt, now)) continue;
 
             float dpx = w->target_px - w->cur_px;
             float dpy = w->target_py - w->cur_py;
             bool moving = (fabsf(dpx) > 0.002f || fabsf(dpy) > 0.002f);
 
+            int sb_cnt = vt_scrollback_count(w->vt);
+            int voff   = vt_view_offset(w->vt);
+
             float scroll_vis = 0.0f;
-            if (w->last_scroll_ms > 0 && now >= w->last_scroll_ms) {
-                uint64_t age = now - w->last_scroll_ms;
-                if (age < 1200u) scroll_vis = 1.0f - (float)age / 1200.0f;
+            bool scroll_anim = false;
+            if (w->last_scroll_ms > 0) {
+                if (sb_cnt == 0 || voff > 0) {
+                    w->last_scroll_ms = 0;
+                } else if (now >= w->last_scroll_ms + 1200u) {
+                    w->last_scroll_ms = 0;
+                    w->need_redraw = true;
+                } else if (now >= w->last_scroll_ms) {
+                    scroll_vis = 1.0f - (float)(now - w->last_scroll_ms) / 1200.0f;
+                    scroll_anim = true;
+                }
             }
 
-            bool toast_vis = (w->toast.msg[0] && now < w->toast.until_ms + 50u);
-            if (w->toast.msg[0] && now >= w->toast.until_ms + 50u) {
-                w->toast.msg[0] = '\0';
-                w->need_redraw = true;
+            bool toast_fading = false;
+            if (w->toast.msg[0] != '\0') {
+                if (now >= w->toast.until_ms) {
+                    w->toast.msg[0] = '\0';
+                    w->need_redraw = true;
+                } else if ((w->toast.until_ms - now) <= 400u) {
+                    toast_fading = true;
+                }
             }
 
             float bell_alpha = 0.0f;
+            bool bell_anim = false;
             if (w->bell_until_ms > 0) {
-                if (now < w->bell_until_ms) bell_alpha = (float)(w->bell_until_ms - now) / 180.0f;
-                else { w->bell_until_ms = 0; w->need_redraw = true; }
+                if (now < w->bell_until_ms) {
+                    bell_alpha = (float)(w->bell_until_ms - now) / 180.0f;
+                    bell_anim = true;
+                } else {
+                    w->bell_until_ms = 0;
+                    w->need_redraw = true;
+                }
             }
 
             bool parts_was = w->parts.any_active;
@@ -1760,24 +2000,32 @@ int x11_app_run(app_state_t *app) {
             if (parts_was && !w->parts.any_active) w->need_redraw = true;
 
             uint64_t elapsed_ms = now - app->start_ms;
+            bool bg_active = win_bg_anim_active(w, now);
             bool bg_due = false;
+            uint64_t bg_anim_now = w->bg_anim_ms;
             int gif_frame = w->last_gif_frame;
-            if (w->bg_asset) {
+            if (bg_active) {
+                bg_anim_now = w->bg_anim_ms +
+                              (now > w->bg_last_tick_ms ? (now - w->bg_last_tick_ms) : 0u);
                 if (w->bg_asset->kind == BG_KIND_SHADER) {
                     bg_due = (w->next_bg_ms == 0 || now >= w->next_bg_ms);
-                } else if (w->bg_asset->kind == BG_KIND_GIF && w->bg_asset->frame_count > 1) {
-                    gif_frame = bg_asset_frame_at(w->bg_asset, elapsed_ms);
+                } else if (w->bg_asset->kind == BG_KIND_GIF) {
+                    gif_frame = bg_asset_frame_at(w->bg_asset, bg_anim_now);
                     bg_due = (gif_frame != w->last_gif_frame);
-                } else if (w->bg_asset->kind == BG_KIND_GIF_STREAM && w->bg_asset->frame_count > 1) {
-                    bg_due = (now >= w->bg_asset->stream_next_ms);
+                } else if (w->bg_asset->kind == BG_KIND_GIF_STREAM) {
+                    bg_due = (w->last_gif_frame != w->bg_asset->stream_cur_frame ||
+                              now >= w->bg_asset->stream_next_ms);
                 }
+            } else {
+                w->bg_last_tick_ms = now;
             }
 
             bool anim = (w->opts.fx_mode != FX_OFF && vt_has_active_anim(w->vt, now));
             bool fast_anim = moving || anim || w->parts.any_active ||
-                             bell_alpha > 0.01f || scroll_vis > 0.01f || toast_vis;
-            bool cursor_blink_due = blink_tick && w->focused &&
-                                    vt_cursor_visible(w->vt) && vt_cursor_blink(w->vt);
+                             bell_anim || scroll_anim || toast_fading;
+            bool want_cur = win_cursor_want_on(w, now, app->start_ms);
+            bool cursor_blink_due = !win_bg_coalesces_cursor(w, now) &&
+                                    (want_cur != w->last_cursor_blink_on);
             bool blink_cell_due = vt_has_blink(w->vt) &&
                                   (w->last_draw_ms == 0 || now - w->last_draw_ms >= 66u);
 
@@ -1798,11 +2046,28 @@ int x11_app_run(app_state_t *app) {
 
             ensure_egl_current(app, w->egl_surf);
 
-            int sb_cnt = vt_scrollback_count(w->vt);
-            int voff   = vt_view_offset(w->vt);
+            if (bg_due && w->bg_asset) {
+                if (w->bg_asset->kind == BG_KIND_SHADER) {
+                    w->bg_anim_ms      = bg_anim_now;
+                    w->bg_last_tick_ms = now;
+                    w->next_bg_ms      = now + bg_asset_interval_ms(w->bg_asset, w->focused);
+                } else if (w->bg_asset->kind == BG_KIND_GIF) {
+                    w->bg_anim_ms      = bg_anim_now;
+                    w->bg_last_tick_ms = now;
+                    w->last_gif_frame  = gif_frame;
+                } else if (w->bg_asset->kind == BG_KIND_GIF_STREAM) {
+                    if (now >= w->bg_asset->stream_next_ms) {
+                        bg_asset_sync_stream(w->bg_asset, now);
+                    }
+                    w->last_gif_frame = w->bg_asset->stream_cur_frame;
+                }
+            }
+
             float sfrac = (sb_cnt > 0) ? ((float)voff / (float)sb_cnt) : 0.0f;
             int s_cur = 0, s_tot = 0;
             vt_search_stats(w->vt, &s_cur, &s_tot);
+            vt_sel_info_t sel_info;
+            bool has_sel_info = vt_sel_info(w->vt, w->selecting, &sel_info);
 
             render_params_t rp;
             memset(&rp, 0, sizeof(rp));
@@ -1812,6 +2077,7 @@ int x11_app_run(app_state_t *app) {
             rp.pad_y           = CFG_PAD_Y;
             rp.atlas_idx       = w->atlas_idx;
             rp.elapsed_ms      = elapsed_ms;
+            rp.bg_time_ms      = w->bg_anim_ms;
             rp.time_sec        = (float)rp.elapsed_ms / 1000.0f;
             rp.opacity         = app->has_alpha ? w->opts.opacity : 1.0f;
             rp.bg_dim          = w->opts.bg_dim;
@@ -1827,11 +2093,10 @@ int x11_app_run(app_state_t *app) {
             rp.cursor_style    = vt_cursor_style(w->vt);
             rp.fx_mode         = w->opts.fx_mode;
             rp.focused         = w->focused;
-            rp.cursor_blink_on = !vt_cursor_blink(w->vt) ||
-                                 ((now - w->last_input_ms) < 600u) ||
-                                 ((blink_phase & 1u) == 0u);
+            rp.cursor_blink_on = want_cur;
             rp.bg_asset        = w->bg_asset;
             rp.parts           = &w->parts;
+            rp.sel             = has_sel_info ? &sel_info : NULL;
             rp.menu            = &w->menu;
             rp.search          = &w->search;
             rp.search_cur      = s_cur;
@@ -1842,15 +2107,9 @@ int x11_app_run(app_state_t *app) {
             eglSwapBuffers(app->egl_dpy, w->egl_surf);
 
             vt_clear_dirty(w->vt);
-            w->need_redraw  = false;
-            w->last_draw_ms = now;
-            if (w->bg_asset) {
-                if (w->bg_asset->kind == BG_KIND_SHADER) {
-                    w->next_bg_ms = now + bg_asset_interval_ms(w->bg_asset, w->focused);
-                } else if (w->bg_asset->kind == BG_KIND_GIF) {
-                    w->last_gif_frame = bg_asset_frame_at(w->bg_asset, rp.elapsed_ms);
-                }
-            }
+            w->need_redraw          = false;
+            w->last_draw_ms         = now;
+            w->last_cursor_blink_on = want_cur;
         }
     }
     return 0;

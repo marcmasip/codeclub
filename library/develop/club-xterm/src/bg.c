@@ -115,8 +115,8 @@ static const char *FS_SHADER_NEBULA =
     "    float n1 = fbm(uv * 2.6 + vec2(t, -t * 0.6));\n"
     "    float n2 = fbm(uv * 4.2 + vec2(-t * 0.7, t * 0.5) + n1);\n"
     "    vec3 neb = u_bg_base;\n"
-    "    neb += u_accent * pow(n2, 2.2) * 0.30;\n"
-    "    neb += vec3(0.48, 0.22, 0.85) * pow(n1, 2.5) * 0.28;\n"
+    "    neb += u_accent * (n2 * n2) * 0.30;\n"
+    "    neb += vec3(0.48, 0.22, 0.85) * (n1 * n1 * sqrt(max(n1, 0.0))) * 0.28;\n"
     "    vec2 sp = floor((v_uv + u_parallax * 0.015) * u_res * 0.14);\n"
     "    float st = hash(sp);\n"
     "    if (st > 0.995) {\n"
@@ -191,7 +191,9 @@ static const char *FS_SHADER_MATRIX =
     "    float speed = 0.45 + hash(cid * 17.3) * 0.85;\n"
     "    float phase = hash(cid * 91.7) * 20.0;\n"
     "    float y = fract(1.0 - v_uv.y - u_time * speed * 0.22 + phase);\n"
-    "    float trail = pow(1.0 - y, 4.5);\n"
+    "    float iy = max(1.0 - y, 0.0);\n"
+    "    float iy2 = iy * iy;\n"
+    "    float trail = iy2 * iy2 * sqrt(iy);\n"
     "    float head  = smoothstep(0.04, 0.0, y);\n"
     "    float seg   = step(0.28, fract(px.y / 14.0)) * step(0.22, cell_x) * step(cell_x, 0.78);\n"
     "    float flick = 0.65 + 0.35 * hash(floor(px.y / 14.0) + cid * 31.0 + floor(u_time * 6.0));\n"
@@ -244,7 +246,8 @@ typedef struct {
 static uint8_t  rd_u8(gif_rd_t *r)  { return (r->pos < r->len) ? r->data[r->pos++] : 0; }
 static uint16_t rd_u16(gif_rd_t *r) { uint16_t lo = rd_u8(r); uint16_t hi = rd_u8(r); return (uint16_t)(lo | (hi << 8)); }
 
-static bool gif_decode_lzw(gif_rd_t *r, uint8_t min_code_size, uint8_t *out, size_t out_len) {
+static bool gif_decode_lzw(gif_rd_t *r, uint8_t min_code_size, uint8_t *out, size_t out_len,
+                           uint8_t **io_sub, size_t *io_sub_cap) {
     if (min_code_size < 2 || min_code_size > 11) return false;
     int clear_code = 1 << min_code_size;
     int eoi_code   = clear_code + 1;
@@ -256,18 +259,31 @@ static bool gif_decode_lzw(gif_rd_t *r, uint8_t min_code_size, uint8_t *out, siz
     uint8_t  stack[4096];
     for (int i = 0; i < clear_code; i++) { prefix[i] = 0xFFFFu; suffix[i] = (uint8_t)i; }
 
-    size_t sub_cap = 4096, sub_len = 0;
-    uint8_t *sub = malloc(sub_cap);
-    if (!sub) return false;
+    size_t sub_len = 0;
+    uint8_t *sub = *io_sub;
+    size_t sub_cap = *io_sub_cap;
+    if (!sub || sub_cap < 4096) {
+        size_t ncap = 4096;
+        uint8_t *ns = realloc(sub, ncap);
+        if (!ns) return false;
+        sub = ns;
+        sub_cap = ncap;
+        *io_sub = sub;
+        *io_sub_cap = sub_cap;
+    }
     for (;;) {
         uint8_t blen = rd_u8(r);
         if (blen == 0) break;
-        if (r->pos + blen > r->len) { free(sub); return false; }
+        if (r->pos + blen > r->len) return false;
         if (sub_len + blen > sub_cap) {
-            sub_cap *= 2;
-            uint8_t *ns = realloc(sub, sub_cap);
-            if (!ns) { free(sub); return false; }
+            size_t ncap = sub_cap * 2;
+            while (ncap < sub_len + blen) ncap *= 2;
+            uint8_t *ns = realloc(sub, ncap);
+            if (!ns) return false;
             sub = ns;
+            sub_cap = ncap;
+            *io_sub = sub;
+            *io_sub_cap = sub_cap;
         }
         memcpy(sub + sub_len, r->data + r->pos, blen);
         sub_len += blen;
@@ -323,7 +339,6 @@ static bool gif_decode_lzw(gif_rd_t *r, uint8_t min_code_size, uint8_t *out, siz
         prev_code = in_code;
     }
 
-    free(sub);
     return out_pos > 0;
 }
 
@@ -353,22 +368,29 @@ static int gif_prescan_frames(const uint8_t *data, size_t len, size_t start_pos)
 static bool gif_decode_one_frame(gif_rd_t *r, int w, int h, const uint8_t *gct,
                                  uint8_t *canvas, uint8_t *prev_canvas,
                                  int *io_prev_disposal, int *io_px, int *io_py, int *io_pw, int *io_ph,
-                                 uint16_t *out_delay_ms) {
+                                 uint8_t **io_sub, size_t *io_sub_cap,
+                                 uint8_t **io_idx, size_t *io_idx_cap,
+                                 uint16_t *out_delay_ms,
+                                 int *out_dx0, int *out_dy0, int *out_dx1, int *out_dy1) {
     size_t frame_bytes = (size_t)w * (size_t)h * 4u;
+    int dx0 = w, dy0 = h, dx1 = 0, dy1 = 0;
 
     /* Apply previous frame's disposal before drawing this frame */
     if (*io_prev_disposal == 2) {
-        for (int y = 0; y < *io_ph; y++) {
-            int dy = *io_py + y;
-            if (dy < 0 || dy >= h) continue;
-            for (int x = 0; x < *io_pw; x++) {
-                int dx = *io_px + x;
-                if (dx < 0 || dx >= w) continue;
-                memset(canvas + ((size_t)dy * (size_t)w + (size_t)dx) * 4u, 0, 4);
+        int cx0 = *io_px < 0 ? 0 : *io_px;
+        int cy0 = *io_py < 0 ? 0 : *io_py;
+        int cx1 = *io_px + *io_pw; if (cx1 > w) cx1 = w;
+        int cy1 = *io_py + *io_ph; if (cy1 > h) cy1 = h;
+        if (cx0 < cx1 && cy0 < cy1) {
+            size_t span_bytes = (size_t)(cx1 - cx0) * 4u;
+            for (int dy = cy0; dy < cy1; dy++) {
+                memset(canvas + ((size_t)dy * (size_t)w + (size_t)cx0) * 4u, 0, span_bytes);
             }
+            dx0 = cx0; dy0 = cy0; dx1 = cx1; dy1 = cy1;
         }
     } else if (*io_prev_disposal == 3) {
         memcpy(canvas, prev_canvas, frame_bytes);
+        dx0 = 0; dy0 = 0; dx1 = w; dy1 = h;
     }
 
     int disposal = 0;
@@ -411,13 +433,29 @@ static bool gif_decode_one_frame(gif_rd_t *r, int w, int h, const uint8_t *gct,
             bool interlace = (ip & 0x40) != 0;
             uint8_t min_cs = rd_u8(r);
             size_t npix = (size_t)iw * (size_t)ih;
-            uint8_t *idx_buf = calloc(1, npix ? npix : 1);
-            if (!idx_buf || !gif_decode_lzw(r, min_cs, idx_buf, npix)) {
-                free(idx_buf);
+            size_t need = npix ? npix : 1u;
+            if (!*io_idx || *io_idx_cap < need) {
+                uint8_t *ni = realloc(*io_idx, need);
+                if (!ni) return false;
+                *io_idx = ni;
+                *io_idx_cap = need;
+            }
+            uint8_t *idx_buf = *io_idx;
+            if (!gif_decode_lzw(r, min_cs, idx_buf, npix, io_sub, io_sub_cap)) {
                 return false;
             }
 
             if (disposal == 3) memcpy(prev_canvas, canvas, frame_bytes);
+
+            /* Prepack 256-color RGBA palette into 32-bit words for 1-store pixel writes */
+            uint32_t pal32[256];
+            for (int c = 0; c < 256; c++) {
+                uint8_t rgba[4] = { pal[c * 3 + 0], pal[c * 3 + 1], pal[c * 3 + 2], 255u };
+                memcpy(&pal32[c], rgba, 4);
+            }
+
+            int x_start = (ix < 0) ? -ix : 0;
+            int x_end   = (ix + iw > w) ? (w - ix) : iw;
 
             static const int ip_start[4] = { 0, 4, 2, 1 };
             static const int ip_step[4]  = { 8, 8, 4, 2 };
@@ -428,27 +466,44 @@ static bool gif_decode_one_frame(gif_rd_t *r, int w, int h, const uint8_t *gct,
                 int y_step  = interlace ? ip_step[p]  : 1;
                 for (int y = y_start; y < ih; y += y_step) {
                     int dy = iy + y;
-                    if (dy >= 0 && dy < h) {
-                        for (int x = 0; x < iw; x++) {
-                            int dx = ix + x;
-                            if (dx < 0 || dx >= w) continue;
-                            uint8_t ci = idx_buf[(size_t)src_row * (size_t)iw + (size_t)x];
-                            if (has_trans && ci == trans_idx) continue;
-                            size_t off = ((size_t)dy * (size_t)w + (size_t)dx) * 4u;
-                            canvas[off + 0] = pal[ci * 3 + 0];
-                            canvas[off + 1] = pal[ci * 3 + 1];
-                            canvas[off + 2] = pal[ci * 3 + 2];
-                            canvas[off + 3] = 255;
+                    if (dy >= 0 && dy < h && x_start < x_end) {
+                        uint32_t *dst32 = (uint32_t *)(void *)(canvas + ((size_t)dy * (size_t)w + (size_t)(ix + x_start)) * 4u);
+                        const uint8_t *src = idx_buf + (size_t)src_row * (size_t)iw + (size_t)x_start;
+                        int span = x_end - x_start;
+                        if (has_trans) {
+                            for (int x = 0; x < span; x++) {
+                                uint8_t ci = src[x];
+                                if (ci != trans_idx) dst32[x] = pal32[ci];
+                            }
+                        } else {
+                            for (int x = 0; x < span; x++) {
+                                dst32[x] = pal32[src[x]];
+                            }
                         }
                     }
                     src_row++;
                 }
             }
-            free(idx_buf);
+
+            int fx0 = ix < 0 ? 0 : ix;
+            int fy0 = iy < 0 ? 0 : iy;
+            int fx1 = ix + iw; if (fx1 > w) fx1 = w;
+            int fy1 = iy + ih; if (fy1 > h) fy1 = h;
+            if (fx0 < fx1 && fy0 < fy1) {
+                if (fx0 < dx0) dx0 = fx0;
+                if (fy0 < dy0) dy0 = fy0;
+                if (fx1 > dx1) dx1 = fx1;
+                if (fy1 > dy1) dy1 = fy1;
+            }
+            if (dx0 >= dx1 || dy0 >= dy1) { dx0 = 0; dy0 = 0; dx1 = w; dy1 = h; }
 
             *io_prev_disposal = disposal;
             *io_px = ix; *io_py = iy; *io_pw = iw; *io_ph = ih;
             if (out_delay_ms) *out_delay_ms = delay_ms;
+            if (out_dx0) *out_dx0 = dx0;
+            if (out_dy0) *out_dy0 = dy0;
+            if (out_dx1) *out_dx1 = dx1;
+            if (out_dy1) *out_dy1 = dy1;
             return true;
         }
     }
@@ -518,7 +573,10 @@ static bool load_gif_into_asset(bg_asset_t *a, const char *path) {
         uint16_t d0 = 50;
         gif_decode_one_frame(&sr, w, h, a->gct, a->canvas, a->prev_canvas,
                              &a->stream_disposal, &a->stream_prev_x, &a->stream_prev_y,
-                             &a->stream_prev_w, &a->stream_prev_h, &d0);
+                             &a->stream_prev_w, &a->stream_prev_h,
+                             &a->stream_sub_buf, &a->stream_sub_cap,
+                             &a->stream_idx_buf, &a->stream_idx_cap,
+                             &d0, NULL, NULL, NULL, NULL);
         a->stream_pos     = sr.pos;
         a->stream_next_ms = club_now_ms() + d0;
 
@@ -549,16 +607,22 @@ static bool load_gif_into_asset(bg_asset_t *a, const char *path) {
     }
 
     int disp = 0, px = 0, py = 0, pw = 0, ph = 0;
+    uint8_t *tmp_sub = NULL, *tmp_idx = NULL;
+    size_t   tmp_sub_cap = 0, tmp_idx_cap = 0;
     int fcnt = 0;
     uint32_t total_ms = 0;
     while (fcnt < total_frames) {
         uint16_t dms = 60;
-        if (!gif_decode_one_frame(&r, w, h, a->gct, canvas, prev_c, &disp, &px, &py, &pw, &ph, &dms)) break;
+        if (!gif_decode_one_frame(&r, w, h, a->gct, canvas, prev_c, &disp, &px, &py, &pw, &ph,
+                                  &tmp_sub, &tmp_sub_cap, &tmp_idx, &tmp_idx_cap,
+                                  &dms, NULL, NULL, NULL, NULL)) break;
         memcpy(frames + (size_t)fcnt * frame_bytes, canvas, frame_bytes);
         a->delays_ms[fcnt] = dms;
         total_ms += dms;
         fcnt++;
     }
+    free(tmp_sub);
+    free(tmp_idx);
 
     free(canvas);
     free(prev_c);
@@ -593,9 +657,13 @@ void bg_asset_sync_stream(bg_asset_t *a, uint64_t now_ms) {
 
     gif_rd_t sr = { a->gif_raw, a->gif_raw_len, a->stream_pos };
     uint16_t dms = 50;
+    int dx0 = 0, dy0 = 0, dx1 = a->img_w, dy1 = a->img_h;
     bool got = gif_decode_one_frame(&sr, a->img_w, a->img_h, a->gct, a->canvas, a->prev_canvas,
                                     &a->stream_disposal, &a->stream_prev_x, &a->stream_prev_y,
-                                    &a->stream_prev_w, &a->stream_prev_h, &dms);
+                                    &a->stream_prev_w, &a->stream_prev_h,
+                                    &a->stream_sub_buf, &a->stream_sub_cap,
+                                    &a->stream_idx_buf, &a->stream_idx_cap,
+                                    &dms, &dx0, &dy0, &dx1, &dy1);
     if (!got) {
         /* Loop cleanly back to frame 0 */
         memset(a->canvas, 0, (size_t)a->img_w * (size_t)a->img_h * 4u);
@@ -604,18 +672,30 @@ void bg_asset_sync_stream(bg_asset_t *a, uint64_t now_ms) {
         sr.pos = a->gif_frames_start;
         got = gif_decode_one_frame(&sr, a->img_w, a->img_h, a->gct, a->canvas, a->prev_canvas,
                                    &a->stream_disposal, &a->stream_prev_x, &a->stream_prev_y,
-                                   &a->stream_prev_w, &a->stream_prev_h, &dms);
+                                   &a->stream_prev_w, &a->stream_prev_h,
+                                   &a->stream_sub_buf, &a->stream_sub_cap,
+                                   &a->stream_idx_buf, &a->stream_idx_cap,
+                                   &dms, NULL, NULL, NULL, NULL);
+        dx0 = 0; dy0 = 0; dx1 = a->img_w; dy1 = a->img_h;
     } else {
         a->stream_cur_frame++;
     }
     a->stream_pos     = sr.pos;
     a->stream_next_ms = now_ms + (uint64_t)(dms < 16 ? 16 : dms);
 
-    if (got && a->tex_2d) {
+    if (got && a->tex_2d && dx1 > dx0 && dy1 > dy0) {
         glBindTexture(GL_TEXTURE_2D, a->tex_2d);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, a->img_w, a->img_h,
-                        GL_RGBA, GL_UNSIGNED_BYTE, a->canvas);
+        if (dx0 == 0 && dx1 == a->img_w) {
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, dy0, a->img_w, dy1 - dy0,
+                            GL_RGBA, GL_UNSIGNED_BYTE,
+                            a->canvas + (size_t)dy0 * (size_t)a->img_w * 4u);
+        } else {
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, a->img_w);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, dx0, dy0, dx1 - dx0, dy1 - dy0,
+                            GL_RGBA, GL_UNSIGNED_BYTE,
+                            a->canvas + ((size_t)dy0 * (size_t)a->img_w + (size_t)dx0) * 4u);
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        }
     }
 }
 
@@ -676,6 +756,8 @@ static void free_asset_resources(bg_asset_t *a) {
     free(a->gif_raw);
     free(a->canvas);
     free(a->prev_canvas);
+    free(a->stream_sub_buf);
+    free(a->stream_idx_buf);
     memset(a, 0, sizeof(*a));
 }
 
@@ -775,13 +857,13 @@ int bg_asset_frame_at(const bg_asset_t *a, uint64_t elapsed_ms) {
 
 uint32_t bg_asset_interval_ms(const bg_asset_t *a, bool focused) {
     if (!a || a->kind != BG_KIND_SHADER) return 0;
-    if (!focused) return 250u; /* ~4 FPS low-power drift when unfocused */
+    if (!focused) return 250u; /* ~4 FPS low-power drift if bg_pause_unfocused=false */
     switch (a->shader_preset) {
-        case 1:  return 66u; /* nebula: slow drift (~15 FPS) */
-        case 4:  return 50u; /* aurora: gentle wave (~20 FPS) */
-        case 2:  return 42u; /* grid: synthwave horizon (~24 FPS) */
-        case 3:  return 42u; /* matrix: rain (~24 FPS) */
-        default: return 33u; /* custom .glsl (~30 FPS) */
+        case 1:  return 125u; /* nebula: slow drift (~8 FPS, 1/3-res cached FBO) */
+        case 4:  return 80u;  /* aurora: gentle wave (~12.5 FPS, 1/4-res cached FBO) */
+        case 2:  return 50u;  /* grid: synthwave horizon (~20 FPS) */
+        case 3:  return 50u;  /* matrix: rain (~20 FPS) */
+        default: return 42u;  /* custom .glsl (~24 FPS) */
     }
 }
 

@@ -43,6 +43,8 @@ struct vt {
     bool cursor_show;
     bool alt_active;
     bool dirty;
+    int  dirty_y0;
+    int  dirty_y1;
 
     const catlas_t *atlas;
 
@@ -74,6 +76,7 @@ struct vt {
     vt_cell_t *alt_cells;
     uint8_t   *row_wrapped;
     uint8_t   *alt_row_wrapped;
+    uint8_t   *row_has_blink;
     int alt_saved_cx, alt_saved_cy;
 
     /* Ring-buffer scrollback */
@@ -90,6 +93,9 @@ struct vt {
     bool          sel_active;
     int           sel_ax, sel_ay;
     int           sel_bx, sel_by;
+    int           sel_word_ax0, sel_word_ax1;
+    int           sel_chars;
+    bool          sel_stats_valid;
 
     /* Scrollback search */
     char       search_query[128];
@@ -150,6 +156,46 @@ static inline vt_cell_t *row_ptr(vt_t *vt, int y) {
     return vt->cells + (size_t)y * (size_t)vt->cols;
 }
 
+static inline void mark_all_dirty(vt_t *vt) {
+    vt->dirty    = true;
+    vt->dirty_y0 = 0;
+    vt->dirty_y1 = vt->rows - 1;
+    if (vt->sel_active) vt->sel_stats_valid = false;
+}
+
+static inline void mark_row_dirty(vt_t *vt, int y) {
+    vt->dirty = true;
+    if (vt->sel_active) vt->sel_stats_valid = false;
+    if (vt->view_offset > 0) {
+        vt->dirty_y0 = 0;
+        vt->dirty_y1 = vt->rows - 1;
+        return;
+    }
+    if (y < 0) y = 0;
+    if (y >= vt->rows) y = vt->rows - 1;
+    if (y < vt->dirty_y0) vt->dirty_y0 = y;
+    if (y > vt->dirty_y1) vt->dirty_y1 = y;
+}
+
+static inline void mark_rows_dirty(vt_t *vt, int y0, int y1) {
+    vt->dirty = true;
+    if (vt->sel_active) vt->sel_stats_valid = false;
+    if (vt->view_offset > 0) {
+        vt->dirty_y0 = 0;
+        vt->dirty_y1 = vt->rows - 1;
+        return;
+    }
+    if (y0 < 0) y0 = 0;
+    if (y1 >= vt->rows) y1 = vt->rows - 1;
+    if (y0 > y1) return;
+    if (y0 < vt->dirty_y0) vt->dirty_y0 = y0;
+    if (y1 > vt->dirty_y1) vt->dirty_y1 = y1;
+}
+
+static inline void mark_cursor_dirty(vt_t *vt) {
+    vt->dirty = true;
+}
+
 /* Absolute line lookup: 0..sb_count-1 in scrollback, sb_count..sb_count+rows-1 live */
 static const vt_cell_t *get_abs_row(const vt_t *vt, int abs_y, int *out_cols, uint8_t *out_wrapped) {
     if (vt->alt_active) {
@@ -202,6 +248,7 @@ static void clear_row(vt_t *vt, int y, int x0, int x1) {
     if (x1 >= vt->cols && vt->row_wrapped) {
         vt->row_wrapped[y] = 0;
     }
+    mark_row_dirty(vt, y);
 }
 
 static void push_scrollback(vt_t *vt, const vt_cell_t *line, uint8_t wrapped) {
@@ -222,6 +269,7 @@ static void push_scrollback(vt_t *vt, const vt_cell_t *line, uint8_t wrapped) {
         if (vt->sel_ay < 0 && vt->sel_by < 0) vt->sel_active = false;
         if (vt->sel_ay < 0) vt->sel_ay = 0;
         if (vt->sel_by < 0) vt->sel_by = 0;
+        vt->sel_stats_valid = false;
     }
     if (vt->view_offset > 0 && vt->view_offset < vt->sb_count) vt->view_offset++;
 }
@@ -240,7 +288,7 @@ static void scroll_up(vt_t *vt, int top, int bot, int n) {
         vt->row_wrapped[y] = vt->row_wrapped[y + n];
     }
     for (int y = bot - n + 1; y <= bot; y++) clear_row(vt, y, 0, vt->cols);
-    vt->dirty = true;
+    mark_rows_dirty(vt, top, bot);
 }
 
 static void scroll_down(vt_t *vt, int top, int bot, int n) {
@@ -252,7 +300,7 @@ static void scroll_down(vt_t *vt, int top, int bot, int n) {
         vt->row_wrapped[y] = vt->row_wrapped[y - n];
     }
     for (int y = top; y < top + n; y++) clear_row(vt, y, 0, vt->cols);
-    vt->dirty = true;
+    mark_rows_dirty(vt, top, bot);
 }
 
 static void enter_alt_screen(vt_t *vt) {
@@ -266,7 +314,7 @@ static void enter_alt_screen(vt_t *vt) {
     vt->sel_active = false;
     for (int y = 0; y < vt->rows; y++) clear_row(vt, y, 0, vt->cols);
     vt->cx = 0; vt->cy = 0; vt->wrap_pending = false;
-    vt->dirty = true;
+    mark_all_dirty(vt);
 }
 
 static void leave_alt_screen(vt_t *vt) {
@@ -278,7 +326,7 @@ static void leave_alt_screen(vt_t *vt) {
     vt->alt_active = false;
     vt->sel_active = false;
     vt->wrap_pending = false;
-    vt->dirty = true;
+    mark_all_dirty(vt);
 }
 
 vt_t *vt_create(int cols, int rows, int scrollback_lines) {
@@ -302,13 +350,14 @@ vt_t *vt_create(int cols, int rows, int scrollback_lines) {
     vt->cursor_show = true;
     vt->cursor_style = CFG_CURSOR_STYLE;
     vt->cursor_blink = true;
-    vt->dirty = true;
+    mark_all_dirty(vt);
 
     size_t n = (size_t)cols * (size_t)rows;
     vt->cells           = malloc(n * sizeof(vt_cell_t));
     vt->alt_cells       = malloc(n * sizeof(vt_cell_t));
     vt->row_wrapped     = calloc((size_t)rows, 1);
     vt->alt_row_wrapped = calloc((size_t)rows, 1);
+    vt->row_has_blink   = calloc((size_t)rows, 1);
     for (size_t i = 0; i < n; i++) {
         vt->cells[i]     = blank_cell(vt->fg, vt->bg, ATTR_DEFAULT_FG | ATTR_DEFAULT_BG);
         vt->alt_cells[i] = blank_cell(vt->fg, vt->bg, ATTR_DEFAULT_FG | ATTR_DEFAULT_BG);
@@ -329,6 +378,7 @@ void vt_destroy(vt_t *vt) {
     free(vt->alt_cells);
     free(vt->row_wrapped);
     free(vt->alt_row_wrapped);
+    free(vt->row_has_blink);
     free(vt->sb_buf);
     free(vt->sb_wrapped);
     free(vt);
@@ -381,7 +431,9 @@ void vt_reset(vt_t *vt) {
     vt->view_offset = 0;
     vt->sel_active = false;
     for (int y = 0; y < vt->rows; y++) clear_row(vt, y, 0, vt->cols);
-    vt->dirty = true;
+    if (vt->row_has_blink) memset(vt->row_has_blink, 0, (size_t)vt->rows);
+    vt->has_blink_cells = false;
+    mark_all_dirty(vt);
 }
 
 void vt_clear_scrollback(vt_t *vt) {
@@ -391,7 +443,7 @@ void vt_clear_scrollback(vt_t *vt) {
     vt->view_offset = 0;
     vt->sel_active = false;
     vt->match_count = 0;
-    vt->dirty = true;
+    mark_all_dirty(vt);
 }
 
 void vt_resize(vt_t *vt, int cols, int rows) {
@@ -403,8 +455,9 @@ void vt_resize(vt_t *vt, int cols, int rows) {
     vt_cell_t *na = malloc(n * sizeof(vt_cell_t));
     uint8_t   *nw = calloc((size_t)rows, 1);
     uint8_t   *naw = calloc((size_t)rows, 1);
-    if (!nc || !na || !nw || !naw) {
-        free(nc); free(na); free(nw); free(naw);
+    uint8_t   *nb = calloc((size_t)rows, 1);
+    if (!nc || !na || !nw || !naw || !nb) {
+        free(nc); free(na); free(nw); free(naw); free(nb);
         return;
     }
 
@@ -428,10 +481,13 @@ void vt_resize(vt_t *vt, int cols, int rows) {
     free(vt->alt_cells);
     free(vt->row_wrapped);
     free(vt->alt_row_wrapped);
+    free(vt->row_has_blink);
     vt->cells           = nc;
     vt->alt_cells       = na;
     vt->row_wrapped     = nw;
     vt->alt_row_wrapped = naw;
+    vt->row_has_blink   = nb;
+    vt->has_blink_cells = false;
     vt->cols = cols;
     vt->rows = rows;
     vt->top = 0;
@@ -441,7 +497,7 @@ void vt_resize(vt_t *vt, int cols, int rows) {
     vt->wrap_pending = false;
     vt->view_offset = 0;
     vt->sel_active = false;
-    vt->dirty = true;
+    mark_all_dirty(vt);
 }
 
 static void handle_sgr(vt_t *vt) {
@@ -637,7 +693,7 @@ static void restore_cursor(vt_t *vt) {
     vt->bg           = vt->saved_bg;
     vt->attr         = vt->saved_attr;
     vt->fg_ansi_idx  = vt->saved_fg_ansi_idx;
-    vt->dirty        = true;
+    mark_cursor_dirty(vt);
 }
 
 static void handle_csi(vt_t *vt, uint8_t ch) {
@@ -655,7 +711,7 @@ static void handle_csi(vt_t *vt, uint8_t ch) {
         else if (ps == 4)            { vt->cursor_style = 2; vt->cursor_blink = false; }
         else if (ps == 5)            { vt->cursor_style = 1; vt->cursor_blink = true;  }
         else if (ps == 6)            { vt->cursor_style = 1; vt->cursor_blink = false; }
-        vt->dirty = true;
+        mark_cursor_dirty(vt);
         return;
     }
 
@@ -669,7 +725,7 @@ static void handle_csi(vt_t *vt, uint8_t ch) {
         vt->attr = ATTR_DEFAULT_FG | ATTR_DEFAULT_BG;
         vt->fg_ansi_idx = -1;
         vt->wrap_pending = false;
-        vt->dirty = true;
+        mark_cursor_dirty(vt);
         return;
     }
 
@@ -747,7 +803,7 @@ static void handle_csi(vt_t *vt, uint8_t ch) {
             int p = vt->csi_params[i];
             if (p == 1) vt->app_cursor = set;
             else if (p == 7) vt->autowrap = set;
-            else if (p == 25) { vt->cursor_show = set; vt->dirty = true; }
+            else if (p == 25) { vt->cursor_show = set; mark_cursor_dirty(vt); }
             else if (p == 1000 || p == 1002 || p == 1003) vt->mouse_mode = set ? p : 0;
             else if (p == 1006) vt->mouse_sgr = set;
             else if (p == 1049 || p == 47 || p == 1047) {
@@ -900,6 +956,7 @@ static void handle_csi(vt_t *vt, uint8_t ch) {
             if (n > vt->cols - vt->cx) n = vt->cols - vt->cx;
             memmove(r + vt->cx, r + vt->cx + n, (size_t)(vt->cols - vt->cx - n) * sizeof(vt_cell_t));
             clear_row(vt, vt->cy, vt->cols - n, vt->cols);
+            mark_row_dirty(vt, vt->cy);
             break;
         }
         case '@': {
@@ -908,6 +965,7 @@ static void handle_csi(vt_t *vt, uint8_t ch) {
             if (n > vt->cols - vt->cx) n = vt->cols - vt->cx;
             memmove(r + vt->cx + n, r + vt->cx, (size_t)(vt->cols - vt->cx - n) * sizeof(vt_cell_t));
             clear_row(vt, vt->cy, vt->cx, vt->cx + n);
+            mark_row_dirty(vt, vt->cy);
             break;
         }
         case 'r': {
@@ -917,11 +975,12 @@ static void handle_csi(vt_t *vt, uint8_t ch) {
             if (b >= vt->rows) b = vt->rows - 1;
             if (t < b) { vt->top = t; vt->bot = b; }
             vt->cx = 0; vt->cy = 0; vt->wrap_pending = false;
+            mark_cursor_dirty(vt);
             break;
         }
         case 's':
             save_cursor(vt);
-            break;
+            return;
         case 'u':
             vt->cx = vt->saved_cx;
             vt->cy = vt->saved_cy;
@@ -930,16 +989,17 @@ static void handle_csi(vt_t *vt, uint8_t ch) {
             if (vt->cy < 0) vt->cy = 0;
             if (vt->cy >= vt->rows) vt->cy = vt->rows - 1;
             vt->wrap_pending = false;
+            mark_cursor_dirty(vt);
             break;
         case 'm':
             handle_sgr(vt);
-            break;
+            return;
         case 'c':
             if (vt->on_reply) {
                 static const uint8_t da1[] = "\x1b[?62;22c";
                 vt->on_reply(vt->cb_ud, da1, sizeof(da1) - 1);
             }
-            break;
+            return;
         case 'n':
             if (vt->on_reply && vt->csi_nparam >= 1) {
                 char reply[32];
@@ -950,11 +1010,11 @@ static void handle_csi(vt_t *vt, uint8_t ch) {
                     if (len > 0) vt->on_reply(vt->cb_ud, (const uint8_t *)reply, (size_t)len);
                 }
             }
-            break;
+            return;
         default:
-            break;
+            return;
     }
-    vt->dirty = true;
+    mark_cursor_dirty(vt);
 }
 
 static void newline(vt_t *vt, bool is_wrap) {
@@ -967,7 +1027,7 @@ static void newline(vt_t *vt, bool is_wrap) {
     } else if (vt->cy < vt->rows - 1) {
         vt->cy++;
     }
-    vt->dirty = true;
+    mark_cursor_dirty(vt);
 }
 
 static bool is_zero_width_cp(uint32_t cp) {
@@ -1047,7 +1107,7 @@ static void put_codepoint(vt_t *vt, uint32_t cp) {
                         vt->wrap_pending = true;
                     }
                 }
-                vt->dirty = true;
+                mark_row_dirty(vt, vt->cy);
             }
         }
         return;
@@ -1114,7 +1174,7 @@ static void put_codepoint(vt_t *vt, uint32_t cp) {
         vt->cx = vt->cols - 1;
         if (vt->autowrap) vt->wrap_pending = true;
     }
-    vt->dirty = true;
+    mark_row_dirty(vt, vt->cy);
 }
 
 static void feed_byte(vt_t *vt, uint8_t b) {
@@ -1177,7 +1237,7 @@ static void feed_byte(vt_t *vt, uint8_t b) {
             if (vt->cy == vt->top) scroll_down(vt, vt->top, vt->bot, 1);
             else if (vt->cy > 0) vt->cy--;
             vt->wrap_pending = false;
-            vt->dirty = true;
+            mark_cursor_dirty(vt);
             vt->state = ST_GROUND;
         } else if (b == 'c') {
             vt_reset(vt);
@@ -1216,12 +1276,12 @@ static void feed_byte(vt_t *vt, uint8_t b) {
 
     if (b == 0x07) { if (vt->on_bell) vt->on_bell(vt->cb_ud); return; }
     if (b == 0x1B) { vt->state = ST_ESC; vt->utf8_rem = 0; return; }
-    if (b == '\r') { vt->cx = 0; vt->wrap_pending = false; vt->dirty = true; return; }
+    if (b == '\r') { vt->cx = 0; vt->wrap_pending = false; mark_cursor_dirty(vt); return; }
     if (b == '\n' || b == '\v' || b == '\f') { newline(vt, false); return; }
     if (b == '\b') {
         vt->wrap_pending = false;
         if (vt->cx > 0) vt->cx--;
-        vt->dirty = true;
+        mark_cursor_dirty(vt);
         return;
     }
     if (b == '\t') {
@@ -1229,7 +1289,7 @@ static void feed_byte(vt_t *vt, uint8_t b) {
         if (next >= vt->cols) next = vt->cols - 1;
         vt->cx = next;
         vt->wrap_pending = false;
-        vt->dirty = true;
+        mark_cursor_dirty(vt);
         return;
     }
     if (b < 0x20) return;
@@ -1261,18 +1321,33 @@ void vt_scroll_view(vt_t *vt, int delta_lines) {
     vt->view_offset += delta_lines;
     if (vt->view_offset < 0) vt->view_offset = 0;
     if (vt->view_offset > vt->sb_count) vt->view_offset = vt->sb_count;
-    vt->dirty = true;
+    mark_all_dirty(vt);
 }
 
 void vt_scroll_reset(vt_t *vt) {
     if (vt && vt->view_offset != 0) {
         vt->view_offset = 0;
-        vt->dirty = true;
+        mark_all_dirty(vt);
     }
 }
 
 bool vt_is_dirty(const vt_t *vt)          { return vt ? vt->dirty : false; }
-void vt_clear_dirty(vt_t *vt)             { if (vt) vt->dirty = false; }
+bool vt_dirty_rows(const vt_t *vt, int *out_y0, int *out_y1) {
+    if (!vt || vt->dirty_y0 > vt->dirty_y1) return false;
+    int y0 = vt->dirty_y0 < 0 ? 0 : vt->dirty_y0;
+    int y1 = vt->dirty_y1 >= vt->rows ? (vt->rows - 1) : vt->dirty_y1;
+    if (y0 > y1) return false;
+    if (out_y0) *out_y0 = y0;
+    if (out_y1) *out_y1 = y1;
+    return true;
+}
+void vt_clear_dirty(vt_t *vt) {
+    if (vt) {
+        vt->dirty    = false;
+        vt->dirty_y0 = vt->rows;
+        vt->dirty_y1 = -1;
+    }
+}
 bool vt_is_sync_updating(const vt_t *vt, uint64_t now_ms) {
     if (!vt || !vt->sync_update) return false;
     if (vt->sync_start_ms > 0 && now_ms >= vt->sync_start_ms &&
@@ -1354,29 +1429,55 @@ static void expand_logical_line(const vt_t *vt, int abs_y, int *out_y0, int *out
     *out_y1 = y1;
 }
 
+static inline int abs_to_screen_y(const vt_t *vt, int abs_y) {
+    int top_abs = vt->alt_active ? 0 : (vt->sb_count - vt->view_offset);
+    return abs_y - top_abs;
+}
+
+static void mark_abs_range_dirty(vt_t *vt, int ay0, int ay1) {
+    if (ay0 > ay1) { int t = ay0; ay0 = ay1; ay1 = t; }
+    int sy0 = abs_to_screen_y(vt, ay0);
+    int sy1 = abs_to_screen_y(vt, ay1);
+    if (sy1 < 0 || sy0 >= vt->rows) {
+        vt->dirty = true;
+        return;
+    }
+    if (sy0 < 0) sy0 = 0;
+    if (sy1 >= vt->rows) sy1 = vt->rows - 1;
+    vt->dirty = true;
+    if (sy0 < vt->dirty_y0) vt->dirty_y0 = sy0;
+    if (sy1 > vt->dirty_y1) vt->dirty_y1 = sy1;
+}
+
 void vt_sel_start(vt_t *vt, int col, int screen_y, vt_sel_mode_t mode) {
     if (!vt) return;
     if (col < 0) col = 0;
     if (col >= vt->cols) col = vt->cols - 1;
     int ay = screen_to_abs_y(vt, screen_y);
 
-    vt->sel_mode   = mode;
-    vt->sel_active = true;
+    if (vt->sel_active) {
+        mark_abs_range_dirty(vt, vt->sel_ay, vt->sel_by);
+    }
+
+    vt->sel_mode        = mode;
+    vt->sel_active      = true;
+    vt->sel_stats_valid = false;
     if (mode == SEL_WORD) {
         int x0 = col, x1 = col;
         expand_word(vt, ay, col, &x0, &x1);
-        vt->sel_ax = x0; vt->sel_ay = ay;
-        vt->sel_bx = x1; vt->sel_by = ay;
+        vt->sel_ax       = x0; vt->sel_ay = ay;
+        vt->sel_bx       = x1; vt->sel_by = ay;
+        vt->sel_word_ax0 = x0; vt->sel_word_ax1 = x1;
     } else if (mode == SEL_LINE) {
         int y0 = ay, y1 = ay;
         expand_logical_line(vt, ay, &y0, &y1);
-        vt->sel_ax = 0; vt->sel_ay = y0;
+        vt->sel_ax = 0;            vt->sel_ay = y0;
         vt->sel_bx = vt->cols - 1; vt->sel_by = y1;
     } else {
         vt->sel_ax = col; vt->sel_ay = ay;
         vt->sel_bx = col; vt->sel_by = ay;
     }
-    vt->dirty = true;
+    mark_abs_range_dirty(vt, vt->sel_ay, vt->sel_by);
 }
 
 void vt_sel_update(vt_t *vt, int col, int screen_y) {
@@ -1385,36 +1486,75 @@ void vt_sel_update(vt_t *vt, int col, int screen_y) {
     if (col >= vt->cols) col = vt->cols - 1;
     int ay = screen_to_abs_y(vt, screen_y);
 
-    if (vt->sel_mode == SEL_LINE) {
+    int new_ax = vt->sel_ax;
+    int new_bx = col;
+    int new_by = ay;
+
+    if (vt->sel_mode == SEL_WORD) {
+        int wx0 = col, wx1 = col;
+        expand_word(vt, ay, col, &wx0, &wx1);
+        if (ay < vt->sel_ay || (ay == vt->sel_ay && wx0 < vt->sel_word_ax0)) {
+            new_ax = vt->sel_word_ax1;
+            new_bx = wx0;
+        } else {
+            new_ax = vt->sel_word_ax0;
+            new_bx = wx1;
+        }
+    } else if (vt->sel_mode == SEL_LINE) {
         int y0 = ay, y1 = ay;
         expand_logical_line(vt, ay, &y0, &y1);
         if (ay < vt->sel_ay) {
-            vt->sel_bx = 0; vt->sel_by = y0;
+            new_ax = vt->cols - 1;
+            new_bx = 0;
+            new_by = y0;
         } else {
-            vt->sel_bx = vt->cols - 1; vt->sel_by = y1;
+            new_ax = 0;
+            new_bx = vt->cols - 1;
+            new_by = y1;
         }
-    } else {
-        vt->sel_bx = col;
-        vt->sel_by = ay;
     }
-    vt->dirty = true;
+
+    if (new_ax == vt->sel_ax && new_bx == vt->sel_bx && new_by == vt->sel_by) return;
+
+    int old_y0 = vt->sel_ay < vt->sel_by ? vt->sel_ay : vt->sel_by;
+    int old_y1 = vt->sel_ay > vt->sel_by ? vt->sel_ay : vt->sel_by;
+
+    vt->sel_ax          = new_ax;
+    vt->sel_bx          = new_bx;
+    vt->sel_by          = new_by;
+    vt->sel_stats_valid = false;
+
+    int new_y0 = vt->sel_ay < vt->sel_by ? vt->sel_ay : vt->sel_by;
+    int new_y1 = vt->sel_ay > vt->sel_by ? vt->sel_ay : vt->sel_by;
+    mark_abs_range_dirty(vt, old_y0 < new_y0 ? old_y0 : new_y0,
+                             old_y1 > new_y1 ? old_y1 : new_y1);
+}
+
+void vt_sel_set_mode(vt_t *vt, vt_sel_mode_t mode) {
+    if (!vt || !vt->sel_active || vt->sel_mode == mode) return;
+    vt->sel_mode        = mode;
+    vt->sel_stats_valid = false;
+    mark_abs_range_dirty(vt, vt->sel_ay, vt->sel_by);
 }
 
 void vt_sel_clear(vt_t *vt) {
     if (vt && vt->sel_active) {
-        vt->sel_active = false;
-        vt->dirty = true;
+        int ay0 = vt->sel_ay, ay1 = vt->sel_by;
+        vt->sel_active      = false;
+        vt->sel_stats_valid = false;
+        mark_abs_range_dirty(vt, ay0, ay1);
     }
 }
 
 void vt_sel_select_all(vt_t *vt) {
     if (!vt) return;
     int total = vt->alt_active ? vt->rows : (vt->sb_count + vt->rows);
-    vt->sel_mode   = SEL_LINE;
-    vt->sel_active = true;
+    vt->sel_mode        = SEL_LINE;
+    vt->sel_active      = true;
+    vt->sel_stats_valid = false;
     vt->sel_ax = 0;            vt->sel_ay = 0;
     vt->sel_bx = vt->cols - 1; vt->sel_by = total - 1;
-    vt->dirty = true;
+    mark_all_dirty(vt);
 }
 
 bool vt_sel_active(const vt_t *vt) {
@@ -1436,17 +1576,58 @@ static void sel_bounds(const vt_t *vt, int *x0, int *y0, int *x1, int *y1) {
     }
 }
 
-static bool cell_is_selected(const vt_t *vt, int col, int abs_y) {
-    if (!vt->sel_active) return false;
+static int sel_count_chars(const vt_t *vt, int x0, int y0, int x1, int y1) {
+    int count = 0;
+    for (int y = y0; y <= y1; y++) {
+        int rcols = 0;
+        uint8_t wrapped = 0;
+        const vt_cell_t *row = get_abs_row(vt, y, &rcols, &wrapped);
+
+        int c0 = (vt->sel_mode == SEL_RECT || y == y0) ? x0 : 0;
+        int c1 = (vt->sel_mode == SEL_RECT || y == y1) ? x1 : (rcols - 1);
+        if (c0 < 0) c0 = 0;
+        if (c1 >= rcols) c1 = rcols - 1;
+
+        bool keep_tail = (wrapped != 0) && (y < y1) && (vt->sel_mode != SEL_RECT);
+        int last = c1;
+        if (!keep_tail) {
+            while (last >= c0 && (row[last].cp <= ' ' && !(row[last].attr & ATTR_CONT))) last--;
+        }
+
+        for (int c = c0; c <= last; c++) {
+            if (row[c].attr & ATTR_CONT) continue;
+            count++;
+        }
+        if (y < y1 && !keep_tail) {
+            count++; /* newline */
+        }
+    }
+    return count;
+}
+
+bool vt_sel_info(vt_t *vt, bool dragging, vt_sel_info_t *out) {
+    if (out) memset(out, 0, sizeof(*out));
+    if (!vt || !vt->sel_active || !out) return false;
+
     int x0, y0, x1, y1;
     sel_bounds(vt, &x0, &y0, &x1, &y1);
-    if (abs_y < y0 || abs_y > y1) return false;
-    if (vt->sel_mode == SEL_RECT) {
-        return col >= x0 && col <= x1;
+    if (!vt->sel_stats_valid) {
+        vt->sel_chars       = sel_count_chars(vt, x0, y0, x1, y1);
+        vt->sel_stats_valid = true;
     }
-    if (y0 == y1) return col >= x0 && col <= x1;
-    if (abs_y == y0) return col >= x0;
-    if (abs_y == y1) return col <= x1;
+
+    out->active    = true;
+    out->dragging  = dragging;
+    out->mode      = vt->sel_mode;
+    out->x0        = x0;
+    out->x1        = x1;
+    out->sy0       = abs_to_screen_y(vt, y0);
+    out->sy1       = abs_to_screen_y(vt, y1);
+    out->lines     = y1 - y0 + 1;
+    out->chars     = vt->sel_chars;
+    out->cols_span = (vt->sel_mode == SEL_RECT) ? (x1 - x0 + 1) : 0;
+    out->term_cols = vt->cols;
+    out->term_rows = vt->rows;
     return true;
 }
 
@@ -1576,7 +1757,7 @@ void vt_search_set(vt_t *vt, const char *query) {
     vt->match_cur   = 0;
     if (!query || !query[0]) {
         vt->search_query[0] = '\0';
-        vt->dirty = true;
+        mark_all_dirty(vt);
         return;
     }
     snprintf(vt->search_query, sizeof(vt->search_query), "%s", query);
@@ -1609,7 +1790,7 @@ void vt_search_set(vt_t *vt, const char *query) {
         vt->match_cur = vt->match_count - 1;
         vt_search_step(vt, 0);
     }
-    vt->dirty = true;
+    mark_all_dirty(vt);
 }
 
 void vt_search_clear(vt_t *vt) {
@@ -1617,7 +1798,7 @@ void vt_search_clear(vt_t *vt) {
     vt->search_query[0] = '\0';
     vt->match_count = 0;
     vt->match_cur   = 0;
-    vt->dirty = true;
+    mark_all_dirty(vt);
 }
 
 bool vt_search_step(vt_t *vt, int delta) {
@@ -1631,7 +1812,7 @@ bool vt_search_step(vt_t *vt, int delta) {
         if (voff > vt->sb_count) voff = vt->sb_count;
         vt->view_offset = voff;
     }
-    vt->dirty = true;
+    mark_all_dirty(vt);
     return true;
 }
 
@@ -1694,26 +1875,56 @@ static int cell_search_hit(const vt_t *vt, int col, int abs_y) {
     return 0;
 }
 
-void vt_pack_gpu_cells(const vt_t *vt, const catlas_t *atlas, uint32_t *out,
-                       bool show_cursor, uint64_t now_ms, fx_mode_t fx_mode) {
-    int cols = vt->cols, rows = vt->rows;
-    uint16_t space_id = atlas_lookup(atlas, ' ', false, false, NULL, NULL);
-    bool any_blink = false;
+static inline bool cell_in_sel(const vt_t *vt, int col, int abs_y,
+                               int sx0, int sy0, int sx1, int sy1) {
+    if (vt->sel_mode == SEL_RECT) return col >= sx0 && col <= sx1;
+    if (sy0 == sy1) return col >= sx0 && col <= sx1;
+    if (abs_y == sy0) return col >= sx0;
+    if (abs_y == sy1) return col <= sx1;
+    return true;
+}
 
-    for (int y = 0; y < rows; y++) {
+void vt_pack_gpu_cells_rows(const vt_t *vt, const catlas_t *atlas, uint32_t *out,
+                            int y0, int y1, uint64_t now_ms, fx_mode_t fx_mode) {
+    int cols = vt->cols, rows = vt->rows;
+    if (y0 < 0) y0 = 0;
+    if (y1 >= rows) y1 = rows - 1;
+    if (y0 > y1) return;
+
+    bool has_sel = vt->sel_active;
+    int sx0 = 0, sy0 = 0, sx1 = 0, sy1 = 0;
+    if (has_sel) sel_bounds(vt, &sx0, &sy0, &sx1, &sy1);
+    bool has_matches = (vt->match_count > 0);
+    bool want_fx     = (fx_mode != FX_OFF);
+    uint8_t *row_blink = ((vt_t *)vt)->row_has_blink;
+
+    vt_cell_t blank = blank_cell(CFG_COL_FG, CFG_COL_BG, ATTR_DEFAULT_FG | ATTR_DEFAULT_BG);
+
+    for (int y = y0; y <= y1; y++) {
         int abs_y = screen_to_abs_y(vt, y);
         int rcols = 0;
         const vt_cell_t *row = get_abs_row(vt, abs_y, &rcols, NULL);
         uint32_t *dst = out + (size_t)y * (size_t)cols * 4u;
+        bool row_sel = has_sel && (abs_y >= sy0 && abs_y <= sy1);
+        uint8_t rblink = 0;
 
         for (int x = 0; x < cols; x++) {
-            vt_cell_t blank = blank_cell(CFG_COL_FG, CFG_COL_BG, ATTR_DEFAULT_FG | ATTR_DEFAULT_BG);
             const vt_cell_t *c = (x < rcols) ? &row[x] : &blank;
 
-            bool is_cur = show_cursor && vt->cursor_show && vt->view_offset == 0 &&
-                          x == vt->cx && y == vt->cy;
-            bool is_sel = cell_is_selected(vt, x, abs_y);
-            int  s_hit  = cell_search_hit(vt, x, abs_y);
+            /* Fast path: default blank space with no selection, search, or FX */
+            if (!row_sel && !has_matches && c->cp <= ' ' &&
+                c->attr == (ATTR_DEFAULT_FG | ATTR_DEFAULT_BG) &&
+                (!want_fx || c->born_ms == 0)) {
+                dst[0] = GPU_GID_EMPTY;
+                dst[1] = 0xFF000000u | CFG_COL_FG;
+                dst[2] = CFG_COL_BG;
+                dst[3] = 0u;
+                dst += 4;
+                continue;
+            }
+
+            bool is_sel = row_sel && cell_in_sel(vt, x, abs_y, sx0, sy0, sx1, sy1);
+            int  s_hit  = has_matches ? cell_search_hit(vt, x, abs_y) : 0;
 
             uint32_t fg = c->fg & 0xFFFFFFu;
             uint32_t bg = c->bg & 0xFFFFFFu;
@@ -1748,11 +1959,6 @@ void vt_pack_gpu_cells(const vt_t *vt, const catlas_t *atlas, uint32_t *out,
                 fg = CFG_COL_SEL_FG;
                 bg_a = 0xF2000000u;
             }
-            if (is_cur && vt->cursor_style == 0) {
-                bg = CFG_COL_CURSOR;
-                fg = CFG_COL_CURSOR_FG;
-                bg_a = 0xFF000000u;
-            }
 
             uint32_t flags = 0;
             if (c->attr & ATTR_UNDERLINE)    flags |= GPU_FLAG_UNDERLINE;
@@ -1760,25 +1966,24 @@ void vt_pack_gpu_cells(const vt_t *vt, const catlas_t *atlas, uint32_t *out,
             if (c->attr & ATTR_UNDERCURL)    flags |= GPU_FLAG_UNDERCURL;
             if (c->attr & ATTR_OVERLINE)     flags |= GPU_FLAG_OVERLINE;
             if (c->attr & ATTR_STRIKE)       flags |= GPU_FLAG_STRIKE;
-            if (c->attr & ATTR_BLINK)        { flags |= GPU_FLAG_BLINK; any_blink = true; }
+            if (c->attr & ATTR_BLINK)        { flags |= GPU_FLAG_BLINK; rblink = 1; }
             if (c->attr & ATTR_HIDDEN)       flags |= GPU_FLAG_HIDDEN;
-            if (is_cur)                      flags |= GPU_FLAG_CURSOR;
             if (is_sel)                      flags |= GPU_FLAG_SELECTED;
 
-            uint16_t gid = space_id;
+            uint16_t gid = GPU_GID_EMPTY;
             bool is_color = false, is_wide = false;
             bool want_bold   = (c->attr & ATTR_BOLD) != 0;
             bool want_italic = (c->attr & ATTR_ITALIC) != 0;
             if (c->attr & ATTR_CONT) {
                 gid = atlas_lookup(atlas, c->cp, false, false, &is_color, &is_wide);
-                gid = is_wide ? (uint16_t)(gid + 1u) : space_id;
+                gid = is_wide ? (uint16_t)(gid + 1u) : GPU_GID_EMPTY;
             } else if (c->cp > ' ') {
                 gid = atlas_lookup(atlas, c->cp, want_bold, want_italic, &is_color, &is_wide);
             }
             if (is_color) flags |= GPU_FLAG_COLOR_GLYPH;
 
             uint32_t fx_k = 0;
-            if (fx_mode != FX_OFF && !is_cur && !is_sel && s_hit == 0 &&
+            if (want_fx && !is_sel && s_hit == 0 &&
                 c->born_ms > 0 && now_ms >= c->born_ms) {
                 uint64_t age = now_ms - c->born_ms;
                 if (age < CFG_CELL_FX_MS) {
@@ -1791,6 +1996,14 @@ void vt_pack_gpu_cells(const vt_t *vt, const catlas_t *atlas, uint32_t *out,
             dst[2] = bg_a | bg;
             dst[3] = fx_k;
             dst += 4;
+        }
+        if (row_blink) row_blink[y] = rblink;
+    }
+
+    bool any_blink = false;
+    if (row_blink) {
+        for (int y = 0; y < rows; y++) {
+            if (row_blink[y]) { any_blink = true; break; }
         }
     }
     ((vt_t *)vt)->has_blink_cells = any_blink;

@@ -46,12 +46,12 @@ An attempt to build **just enough operating system** to support modest desktop, 
 Opening a shell shouldn't feel like booting a browser engine. Built as the native X11 companion to `club-term`, [`club-xterm`](library/develop/club-xterm/README.md) strips away every layer that doesn't earn its keep, pushes the grid straight to OpenGL ES 3.0, and stays small enough to read in an afternoon and recompile in **under a second**:
 
 - **Pure C11, minimal runtime deps:** ~156 KB binary linking only `libX11`, `libEGL`, `libGLESv2`, and `libm` (zero GTK, Qt, FreeType, or HarfBuzz at runtime)
-- **3 GPU draw calls per frame:** a single-call `GL_RGBA32UI` cell-grid fragment shader renders text, Bold, Italic, Undercurl, Overline, and 1,273 color emojis from offline-baked `.catlas` textures
+- **3 GPU draw calls per frame:** a single-call `GL_RGBA32UI` cell-grid fragment shader renders text, Bold, Italic, Undercurl, Overline, and 1,273 color emojis from offline-baked `.catlas` textures, with partial dirty-row uploads, uniform-driven cursor, cached low-res shader FBOs, and zero-CPU/GPU unfocused pause
 - **Shared-VRAM auto-daemon:** one process and one `EGLContext` serve every window (`~2 ms` sibling handoff), sharing font atlases and ref-counted backgrounds
-- **Procedural GLSL & streaming GIF backdrops + native GPU HUD:** 4 built-in shaders (`nebula`, `aurora`, `grid`, `matrix`), long GIFs streamed in ~2 MB VRAM, and a right-click HUD menu with automatic mnemonic shortcuts
+- **Procedural GLSL & streaming GIF backdrops + native GPU HUD:** 4 built-in shaders (`nebula`, `aurora`, `grid`, `matrix`), long GIFs streamed in ~2 MB VRAM, precision selection frames with a live counter tab (char / word / line / `Alt+Drag` block), and a right-click HUD menu with automatic mnemonic shortcuts
 
 <p align="center">
-  <img src="library/media/club-xterm-helpnice.png" alt="club-xterm running --helpnice over the procedural grid shader with the GPU HUD context menu open" width="760" />
+  <img src="library/media/club-xterm-helpnice.png" alt="club-xterm running --helpnice over the procedural grid shader with an Alt+Drag rectangular selection frame, live counter tab, and GPU HUD context menu open" width="760" />
 </p>
 
 ---
@@ -85,8 +85,6 @@ Aligning the whole stack from kernel to init unlocks a few shameless *"cheap sho
 - Live cgroup2 service & process view (`--top`) alongside CPU, thermal, and RAPL telemetry
 - Dense crash context embedded straight into `/var/club/error/*.report` (`--compact`)
 - Historical `min / avg / p95 / max` reports from flat `logfmt` metrics (`--report`)
-
-
 
 ---
 
